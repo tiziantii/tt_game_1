@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { allyById } from '../allies';
+import { ALLIES, POOL_SIZE, allyById, drawPool } from '../allies';
 import { HEROES, heroById } from '../heroes';
-import { FIRE, PATHS, SLOTS, distanceToPath, pathLength, pointAt } from '../map';
+import { FIRE, SLOT_COUNT, SLOT_MIN_GAP, SLOT_MIN_PATH_DIST, distanceToPath, generateLayout, pathLength, pointAt, type Layout } from '../map';
+import { seededRng } from '../rng';
 import { Run, START_GLUT } from '../run';
 import { allyStats } from '../stats';
 import { TRAITS, countFamilies, nextTier, traitBonus } from '../traits';
 import { TOTAL_WAVES, waveSpawns, waveTotalHp } from '../waves';
+
+const testLayout: Layout = generateLayout(seededRng(1));
 
 /** Zufall, der immer dieselbe Reihenfolge liefert, damit Tests stabil sind. */
 const fixedRng = (values: number[]) => {
@@ -34,8 +37,8 @@ describe('Werte der Verbündeten', () => {
   const none = countFamilies([]);
 
   it('Ritterin-Aura erhöht den Schaden in ihrer Nähe', () => {
-    expect(allyStats(bogen, 1, none, ritterin, false).damage).toBe(10);
-    expect(allyStats(bogen, 1, none, ritterin, true).damage).toBe(15);
+    expect(allyStats(bogen, 1, none, ritterin, false).damage).toBe(11);
+    expect(allyStats(bogen, 1, none, ritterin, true).damage).toBe(17);
   });
 
   it('Barden-Aura macht Angriffe schneller', () => {
@@ -43,7 +46,7 @@ describe('Werte der Verbündeten', () => {
   });
 
   it('Stufe 2 ist stärker', () => {
-    expect(allyStats(bogen, 2, none, ritterin, false).damage).toBe(18);
+    expect(allyStats(bogen, 2, none, ritterin, false).damage).toBe(20);
   });
 
   it('Gebäude-Bonus gibt allen mehr Reichweite', () => {
@@ -54,7 +57,7 @@ describe('Werte der Verbündeten', () => {
 
 describe('Laden und Aufstellung', () => {
   it('kauft und stellt einen Verbündeten auf', () => {
-    const run = new Run('ritterin', fixedRng([0]));
+    const run = new Run('ritterin', fixedRng([0]), { layout: testLayout, pool: ['bogen'] });
     expect(run.shop).toEqual(['bogen', 'bogen', 'bogen']);
     const result = run.buy(0);
     expect(result).toEqual({ ok: true, merged: false, needsSlot: true, allyId: 'bogen' });
@@ -63,7 +66,7 @@ describe('Laden und Aufstellung', () => {
   });
 
   it('verschmilzt drei gleiche zu Stufe 2', () => {
-    const run = new Run('ritterin', fixedRng([0]));
+    const run = new Run('ritterin', fixedRng([0]), { layout: testLayout, pool: ['bogen'] });
     run.glut = 20;
     run.buy(0);
     run.place('bogen', 0);
@@ -76,13 +79,13 @@ describe('Laden und Aufstellung', () => {
   });
 
   it('verweigert den Kauf ohne genug Glut', () => {
-    const run = new Run('ritterin', fixedRng([0]));
+    const run = new Run('ritterin', fixedRng([0]), { layout: testLayout, pool: ['bogen'] });
     run.glut = 1;
     expect(run.buy(0)).toEqual({ ok: false, reason: 'zu-teuer' });
   });
 
   it('erstes Neu-Würfeln pro Pause ist gratis', () => {
-    const run = new Run('ritterin', fixedRng([0.5]));
+    const run = new Run('ritterin', fixedRng([0.5]), { layout: testLayout, pool: ['bogen'] });
     expect(run.reroll()).toBe(true);
     expect(run.glut).toBe(START_GLUT);
     expect(run.reroll()).toBe(true);
@@ -90,7 +93,7 @@ describe('Laden und Aufstellung', () => {
   });
 
   it('Brunnen bringt Glut, Heilerin heilt das Feuer', () => {
-    const run = new Run('ritterin', fixedRng([0]));
+    const run = new Run('ritterin', fixedRng([0]), { layout: testLayout, pool: ['bogen'] });
     run.slots[0] = { allyId: 'brunnen', level: 1 };
     run.slots[1] = { allyId: 'heilerin', level: 1 };
     run.fire = 10;
@@ -109,12 +112,29 @@ describe('Laden und Aufstellung', () => {
 });
 
 describe('Karte und Wellen', () => {
-  it('kein Aufstellfeld liegt auf einem Weg', () => {
-    for (const slot of SLOTS) for (const path of PATHS) expect(distanceToPath(slot, path)).toBeGreaterThan(55);
+  it('jede Runde hat eine gültige, zufällige Karte', () => {
+    const seen = new Set<string>();
+    for (let seed = 0; seed < 50; seed++) {
+      const layout = generateLayout(seededRng(seed));
+      expect(layout.slots).toHaveLength(SLOT_COUNT);
+      for (const slot of layout.slots) for (const path of layout.paths) expect(distanceToPath(slot, path)).toBeGreaterThanOrEqual(SLOT_MIN_PATH_DIST);
+      for (const a of layout.slots) for (const b of layout.slots) if (a !== b) expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeGreaterThanOrEqual(SLOT_MIN_GAP);
+      for (const path of layout.paths) expect(pointAt(path, pathLength(path) + 10)).toEqual(FIRE);
+      seen.add(JSON.stringify(layout.slots));
+    }
+    expect(seen.size).toBeGreaterThan(40); // fast jede Runde andere Felder
   });
 
-  it('beide Wege enden am Lagerfeuer', () => {
-    for (const path of PATHS) expect(pointAt(path, pathLength(path) + 10)).toEqual(FIRE);
+  it('jede Runde hat eine andere Auswahl an Verbündeten, mit jeder Familie', () => {
+    const seen = new Set<string>();
+    for (let seed = 0; seed < 30; seed++) {
+      const pool = drawPool(seededRng(seed));
+      expect(new Set(pool).size).toBe(POOL_SIZE);
+      for (const f of ['menschen', 'tiere', 'gebaeude']) expect(pool.filter((id) => allyById(id).family === f).length).toBeGreaterThanOrEqual(2);
+      seen.add([...pool].sort().join());
+    }
+    expect(seen.size).toBeGreaterThan(10);
+    expect(ALLIES.length).toBeGreaterThan(POOL_SIZE);
   });
 
   it('Wellen werden schwerer, in der letzten kommt der Riese', () => {

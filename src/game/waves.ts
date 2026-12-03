@@ -13,7 +13,7 @@ export interface Spawn {
 
 export function waveSpawns(wave: number): Spawn[] {
   const spawns: Spawn[] = [];
-  const hpMul = 1 + (wave - 1) * 0.18;
+  const hpMul = Math.pow(1.28, wave - 1);
   let t = 0;
   const add = (enemy: EnemyId, count: number, gapMs: number) => {
     for (let i = 0; i < count; i++) {
@@ -27,7 +27,7 @@ export function waveSpawns(wave: number): Spawn[] {
   if (wave >= 5) add('brummer', Math.floor((wave - 3) / 2), 1800);
   if (wave === TOTAL_WAVES) {
     t += 1500;
-    spawns.push({ enemy: 'riese', path: 0, delayMs: t, hpMul: 1 });
+    spawns.push({ enemy: 'riese', path: 0, delayMs: t, hpMul: 1.5 });
   }
   return spawns;
 }

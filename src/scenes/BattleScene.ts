@@ -1,12 +1,11 @@
 import Phaser from 'phaser';
 import { FAMILY_COLORS, FAMILY_NAMES, allyById } from '../game/allies';
-import { ENEMIES, type EnemyType } from '../game/enemies';
+import { Battle, type CombatEvent, type EnemyState } from '../game/combat';
 import { heroById, type Hero } from '../game/heroes';
-import { FIRE, PATHS, SLOTS, pathLength, pointAt, type Point } from '../game/map';
+import { FIRE, type Point } from '../game/map';
 import { Run, START_FIRE } from '../game/run';
-import { allyStats } from '../game/stats';
 import { TRAITS, nextTier, traitBonus } from '../game/traits';
-import { TOTAL_WAVES, waveSpawns, type Spawn } from '../game/waves';
+import { TOTAL_WAVES } from '../game/waves';
 import { FONT, button, text, type Button } from './ui';
 
 // Die eigentliche Spielszene.
@@ -19,23 +18,16 @@ const FIELD_TOP = 120;
 const FIELD_BOTTOM = 1110;
 const SLOT_RADIUS = 38;
 
-interface EnemyObj {
-  type: EnemyType;
-  path: number;
-  dist: number;
-  length: number;
-  hp: number;
-  maxHp: number;
-  sleepUntil: number;
+interface EnemyView {
   view: Phaser.GameObjects.Container;
   hpBar: Phaser.GameObjects.Rectangle;
   zzz: Phaser.GameObjects.Text;
+  size: number;
 }
 
 interface AllyView {
   view: Phaser.GameObjects.Container;
   buffRing: Phaser.GameObjects.Arc;
-  cooldown: number;
 }
 
 type Phase = 'camp' | 'wave' | 'over';
@@ -48,14 +40,12 @@ export class BattleScene extends Phaser.Scene {
   private heroView!: Phaser.GameObjects.Container;
   private auraRing!: Phaser.GameObjects.Arc;
   private heroTarget = new Phaser.Math.Vector2();
-  private heroCooldown = 0;
-  private specialReadyAt = 0;
+  private battle: Battle | null = null;
+  private specialReadyAt = 0; // Abklingzeit läuft über Wellen hinweg weiter
 
   private slotViews: Phaser.GameObjects.Arc[] = [];
   private allyViews: (AllyView | null)[] = [];
-  private enemies: EnemyObj[] = [];
-  private spawnQueue: Spawn[] = [];
-  private waveTime = 0;
+  private enemyViews = new Map<number, EnemyView>();
 
   private pendingAlly: string | null = null;
   private selectedSlot: number | null = null;
@@ -81,10 +71,10 @@ export class BattleScene extends Phaser.Scene {
     this.hero = heroById(data.heroId ?? 'ritterin');
     this.run = new Run(this.hero.id);
     this.phase = 'camp';
-    this.enemies = [];
-    this.spawnQueue = [];
+    this.battle = null;
+    this.enemyViews = new Map();
     this.slotViews = [];
-    this.allyViews = SLOTS.map(() => null);
+    this.allyViews = this.run.layout.slots.map(() => null);
     this.cards = [];
     this.fireFlames = [];
     this.pendingAlly = null;
@@ -132,7 +122,7 @@ export class BattleScene extends Phaser.Scene {
 
     // Wege
     const g = this.add.graphics();
-    for (const path of PATHS) {
+    for (const path of this.run.layout.paths) {
       g.lineStyle(58, 0x7a6448, 1);
       g.beginPath();
       g.moveTo(path[0].x, path[0].y);
@@ -154,7 +144,7 @@ export class BattleScene extends Phaser.Scene {
     });
 
     // Aufstellfelder
-    SLOTS.forEach((slot, i) => {
+    this.run.layout.slots.forEach((slot, i) => {
       const circle = this.add.circle(slot.x, slot.y, SLOT_RADIUS, 0xffffff, 0.08).setStrokeStyle(3, 0xffffff, 0.35);
       circle.setInteractive({ useHandCursor: true }).on('pointerdown', () => this.onSlot(i));
       this.slotViews.push(circle);
@@ -175,7 +165,7 @@ export class BattleScene extends Phaser.Scene {
     this.add.rectangle(360, FIELD_TOP / 2, 720, FIELD_TOP, 0x151a30);
     this.hudTop = text(this, 20, 14, '', 30, '#ffffff', true).setAlign('left');
     this.hudTraits = text(this, 20, 62, '', 21, '#c9d2f5').setAlign('left').setLineSpacing(4);
-    this.hint = text(this, 360, FIELD_BOTTOM - 36, '', 26, '#fff6d5', true).setOrigin(0.5).setDepth(10);
+    this.hint = text(this, 360, FIELD_BOTTOM - 36, '', 26, '#fff6d5', true).setOrigin(0.5).setDepth(10).setWordWrapWidth(660);
     this.hint.setShadow(0, 2, '#000000', 4, false, true);
   }
 
@@ -204,7 +194,12 @@ export class BattleScene extends Phaser.Scene {
     this.refreshShop();
     this.refreshHud();
     this.refreshSlots();
-    this.setHint(this.run.wave === 0 ? 'Kaufe Verbündete und stelle sie auf!' : 'Lager: neue Verbündete wählen');
+    if (this.run.wave === 0) {
+      const names = this.run.pool.map((id) => allyById(id).name).join(', ');
+      this.setHint(`Heute im Lager: ${names}`);
+    } else {
+      this.setHint('Lager: neue Verbündete wählen');
+    }
   }
 
   private refreshShop(): void {
@@ -310,7 +305,7 @@ export class BattleScene extends Phaser.Scene {
     const placed = this.run.slots[i];
     if (!placed) return;
     const ally = allyById(placed.allyId);
-    const slot = SLOTS[i];
+    const slot = this.run.layout.slots[i];
     const buffRing = this.add.circle(0, 0, 36, 0xffffff, 0).setStrokeStyle(5, this.hero.color, 0.9).setVisible(false);
     const body = this.add.circle(0, 0, 30, FAMILY_COLORS[ally.family]).setStrokeStyle(4, 0xffffff);
     const letter = text(this, 0, 0, ally.letter, 28, '#ffffff', true).setOrigin(0.5);
@@ -320,7 +315,7 @@ export class BattleScene extends Phaser.Scene {
       parts.push(text(this, 0, -46, '★★', 24, '#ffcf6e', true).setOrigin(0.5));
     }
     const view = this.add.container(slot.x, slot.y, parts).setDepth(3);
-    this.allyViews[i] = { view, buffRing, cooldown: 0 };
+    this.allyViews[i] = { view, buffRing };
   }
 
   // ---------- Wellen-Phase ----------
@@ -340,28 +335,30 @@ export class BattleScene extends Phaser.Scene {
     this.phase = 'wave';
     this.campPanel.setVisible(false);
     this.wavePanel.setVisible(true);
-    this.spawnQueue = waveSpawns(this.run.wave + 1);
-    this.waveTime = 0;
+    this.battle = new Battle(this.run, this.hero, this.run.wave + 1, { x: this.heroView.x, y: this.heroView.y });
     this.refreshSlots();
     this.refreshHud();
     this.setHint(this.run.wave + 1 === TOTAL_WAVES ? 'Letzte Welle: der Nachtriese kommt!' : `Welle ${this.run.wave + 1}!`);
     this.time.delayedCall(1500, () => this.phase === 'wave' && this.setHint(''));
   }
 
-  update(time: number, delta: number): void {
+  update(_time: number, delta: number): void {
     this.moveHero(delta);
-    if (this.phase !== 'wave') return;
+    if (this.phase !== 'wave' || !this.battle) return;
 
-    this.waveTime += delta;
-    while (this.spawnQueue.length > 0 && this.spawnQueue[0].delayMs <= this.waveTime) this.spawnEnemy(this.spawnQueue.shift()!);
-
-    this.moveEnemies(time, delta);
-    this.alliesAttack(delta);
-    this.heroAttack(delta);
-    this.updateSpecialButton(time);
+    // Rechnen in kleinen Schritten, damit es auch bei ruckelnden Handys gleich bleibt.
+    let rest = Math.min(delta, 100);
+    while (rest > 0) {
+      const dt = Math.min(rest, 25);
+      rest -= dt;
+      this.battle.heroPos = { x: this.heroView.x, y: this.heroView.y };
+      this.handleEvents(this.battle.step(dt));
+    }
+    this.syncEnemies();
+    this.updateSpecialButton();
 
     if (this.run.fire <= 0) return this.gameOver(false);
-    if (this.spawnQueue.length === 0 && this.enemies.length === 0) this.finishWave();
+    if (this.battle.done) this.finishWave();
   }
 
   private moveHero(delta: number): void {
@@ -377,7 +374,7 @@ export class BattleScene extends Phaser.Scene {
     // Wer in der Aura steht, bekommt einen leuchtenden Ring.
     this.allyViews.forEach((a, i) => {
       if (!a) return;
-      a.buffRing.setVisible(this.inAura(SLOTS[i]));
+      a.buffRing.setVisible(this.inAura(this.run.layout.slots[i]));
     });
   }
 
@@ -385,135 +382,93 @@ export class BattleScene extends Phaser.Scene {
     return Phaser.Math.Distance.Between(p.x, p.y, this.heroView.x, this.heroView.y) <= this.hero.aura.radius;
   }
 
-  private spawnEnemy(spawn: Spawn): void {
-    const type = ENEMIES[spawn.enemy];
-    const path = PATHS[spawn.path];
-    const start = pointAt(path, 0);
-    const body = this.add.circle(0, 0, type.size, type.color).setStrokeStyle(3, 0x15102a);
-    const eyeL = this.add.circle(-type.size * 0.35, -type.size * 0.15, type.size * 0.22, 0xfff27a);
-    const eyeR = this.add.circle(type.size * 0.35, -type.size * 0.15, type.size * 0.22, 0xfff27a);
-    const barBg = this.add.rectangle(0, -type.size - 10, type.size * 2, 6, 0x000000, 0.5);
-    const hpBar = this.add.rectangle(-type.size, -type.size - 10, type.size * 2, 6, 0x8cff8c).setOrigin(0, 0.5);
-    const zzz = text(this, type.size, -type.size - 20, 'Zzz', 20, '#bfe3ff', true).setVisible(false);
-    const view = this.add.container(start.x, start.y, [body, eyeL, eyeR, barBg, hpBar, zzz]).setDepth(4);
+  private handleEvents(events: CombatEvent[]): void {
+    for (const ev of events) {
+      switch (ev.kind) {
+        case 'spawn':
+          this.createEnemyView(ev.enemy);
+          break;
+        case 'shot': {
+          const color = ev.slot === null ? this.hero.color : FAMILY_COLORS[allyById(this.run.slots[ev.slot]!.allyId).family];
+          const dot = this.add.circle(ev.from.x, ev.from.y, 7, color).setStrokeStyle(2, 0xffffff).setDepth(6);
+          this.tweens.add({ targets: dot, x: ev.to.x, y: ev.to.y, duration: 110, onComplete: () => dot.destroy() });
+          const ally = ev.slot === null ? null : this.allyViews[ev.slot];
+          if (ally) this.tweens.add({ targets: ally.view, scale: 1.12, duration: 70, yoyo: true });
+          break;
+        }
+        case 'splash':
+        case 'special': {
+          const ring = this.add.circle(ev.at.x, ev.at.y, 12, ev.kind === 'special' ? this.hero.color : 0xffb347, 0.25).setStrokeStyle(5, 0xffffff).setDepth(7);
+          this.tweens.add({ targets: ring, radius: ev.radius, alpha: 0, duration: ev.kind === 'special' ? 400 : 250, onComplete: () => ring.destroy() });
+          break;
+        }
+        case 'popped':
+          this.floatText(ev.enemy.x, ev.enemy.y - 20, `+${ev.enemy.type.reward}`, '#ffcf6e');
+          this.sparks(ev.enemy.x, ev.enemy.y);
+          this.removeEnemyView(ev.enemy.id);
+          this.refreshHud();
+          break;
+        case 'leaked':
+          this.removeEnemyView(ev.enemy.id);
+          this.cameras.main.shake(150, 0.006);
+          this.fireFlames.forEach((f) => this.tweens.add({ targets: f, alpha: 0.3, duration: 120, yoyo: true }));
+          this.refreshHud();
+          break;
+      }
+    }
+  }
+
+  private createEnemyView(e: EnemyState): void {
+    const size = e.type.size;
+    const body = this.add.circle(0, 0, size, e.type.color).setStrokeStyle(3, 0x15102a);
+    const eyeL = this.add.circle(-size * 0.35, -size * 0.15, size * 0.22, 0xfff27a);
+    const eyeR = this.add.circle(size * 0.35, -size * 0.15, size * 0.22, 0xfff27a);
+    const barBg = this.add.rectangle(0, -size - 10, size * 2, 6, 0x000000, 0.5);
+    const hpBar = this.add.rectangle(-size, -size - 10, size * 2, 6, 0x8cff8c).setOrigin(0, 0.5);
+    const zzz = text(this, size, -size - 20, 'Zzz', 20, '#bfe3ff', true).setVisible(false);
+    const view = this.add.container(e.x, e.y, [body, eyeL, eyeR, barBg, hpBar, zzz]).setDepth(4);
     this.tweens.add({ targets: body, scaleY: 0.88, duration: 300, yoyo: true, repeat: -1 });
-    const hp = Math.round(type.hp * spawn.hpMul);
-    this.enemies.push({ type, path: spawn.path, dist: 0, length: pathLength(path), hp, maxHp: hp, sleepUntil: 0, view, hpBar, zzz });
+    this.enemyViews.set(e.id, { view, hpBar, zzz, size });
   }
 
-  private moveEnemies(time: number, delta: number): void {
-    for (const e of [...this.enemies]) {
-      const asleep = time < e.sleepUntil;
-      e.zzz.setVisible(asleep);
-      if (!asleep) e.dist += (e.type.speed * delta) / 1000;
-      const p = pointAt(PATHS[e.path], e.dist);
-      e.view.setPosition(p.x, p.y);
-      if (e.dist >= e.length) {
-        this.run.hitFire(e.type.fireDamage);
-        this.removeEnemy(e, false);
-        this.cameras.main.shake(150, 0.006);
-        this.fireFlames.forEach((f) => this.tweens.add({ targets: f, alpha: 0.3, duration: 120, yoyo: true }));
-        this.refreshHud();
-      }
+  private syncEnemies(): void {
+    if (!this.battle) return;
+    const t = this.battle.time;
+    for (const e of this.battle.enemies) {
+      const v = this.enemyViews.get(e.id);
+      if (!v) continue;
+      v.view.setPosition(e.x, e.y);
+      v.hpBar.setSize(Math.max(0, (e.hp / e.maxHp) * v.size * 2), 6);
+      v.zzz.setVisible(t < e.sleepUntil);
+      v.view.setAlpha(t < e.slowUntil ? 0.7 : 1);
     }
   }
 
-  /** Gegner in Reichweite, der dem Feuer am nächsten ist. */
-  private findTarget(from: Point, range: number): EnemyObj | null {
-    let best: EnemyObj | null = null;
-    for (const e of this.enemies) {
-      if (Phaser.Math.Distance.Between(from.x, from.y, e.view.x, e.view.y) > range) continue;
-      if (!best || e.dist / e.length > best.dist / best.length) best = e;
+  private removeEnemyView(id: number): void {
+    this.enemyViews.get(id)?.view.destroy();
+    this.enemyViews.delete(id);
+  }
+
+  private sparks(x: number, y: number): void {
+    // Gegner platzt zu Funken
+    for (let i = 0; i < 6; i++) {
+      const spark = this.add.circle(x, y, 5, i % 2 ? 0xffd35a : 0xb59cff).setDepth(6);
+      const angle = (Math.PI * 2 * i) / 6;
+      this.tweens.add({ targets: spark, x: x + Math.cos(angle) * 40, y: y + Math.sin(angle) * 40, alpha: 0, duration: 350, onComplete: () => spark.destroy() });
     }
-    return best;
-  }
-
-  private alliesAttack(delta: number): void {
-    const counts = this.run.familyCounts();
-    this.run.slots.forEach((placed, i) => {
-      const view = this.allyViews[i];
-      if (!placed || !view) return;
-      const ally = allyById(placed.allyId);
-      if (ally.damage <= 0) return;
-      const stats = allyStats(ally, placed.level, counts, this.hero, this.inAura(SLOTS[i]));
-      view.cooldown -= delta;
-      if (view.cooldown > 0) return;
-      const target = this.findTarget(SLOTS[i], stats.range);
-      if (!target) return;
-      view.cooldown = stats.cooldownMs;
-      this.shoot(SLOTS[i], target, stats.damage, FAMILY_COLORS[ally.family]);
-      this.tweens.add({ targets: view.view, scale: 1.12, duration: 70, yoyo: true });
-    });
-  }
-
-  private heroAttack(delta: number): void {
-    this.heroCooldown -= delta;
-    if (this.heroCooldown > 0) return;
-    const pos = { x: this.heroView.x, y: this.heroView.y };
-    const target = this.findTarget(pos, this.hero.attack.range);
-    if (!target) return;
-    this.heroCooldown = this.hero.attack.cooldownMs;
-    this.shoot(pos, target, this.hero.attack.damage, this.hero.color);
-  }
-
-  private shoot(from: Point, target: EnemyObj, damage: number, color: number): void {
-    const dot = this.add.circle(from.x, from.y, 7, color).setStrokeStyle(2, 0xffffff).setDepth(6);
-    this.tweens.add({ targets: dot, x: target.view.x, y: target.view.y, duration: 110, onComplete: () => dot.destroy() });
-    this.damage(target, damage);
-  }
-
-  private damage(e: EnemyObj, amount: number): void {
-    if (!this.enemies.includes(e)) return;
-    e.hp -= amount;
-    e.hpBar.setSize(Math.max(0, (e.hp / e.maxHp) * e.type.size * 2), 6);
-    if (e.hp <= 0) {
-      this.run.glut += e.type.reward;
-      this.floatText(e.view.x, e.view.y - 20, `+${e.type.reward}`, '#ffcf6e');
-      this.removeEnemy(e, true);
-      this.refreshHud();
-    }
-  }
-
-  private removeEnemy(e: EnemyObj, popped: boolean): void {
-    this.enemies = this.enemies.filter((x) => x !== e);
-    if (popped) {
-      // Gegner platzt zu Funken
-      for (let i = 0; i < 6; i++) {
-        const spark = this.add.circle(e.view.x, e.view.y, 5, i % 2 ? 0xffd35a : 0xb59cff).setDepth(6);
-        const angle = (Math.PI * 2 * i) / 6;
-        this.tweens.add({
-          targets: spark,
-          x: spark.x + Math.cos(angle) * 40,
-          y: spark.y + Math.sin(angle) * 40,
-          alpha: 0,
-          duration: 350,
-          onComplete: () => spark.destroy(),
-        });
-      }
-    }
-    e.view.destroy();
   }
 
   private useSpecial(): void {
-    if (this.phase !== 'wave' || this.time.now < this.specialReadyAt) return;
+    if (this.phase !== 'wave' || !this.battle || this.time.now < this.specialReadyAt) return;
+    this.battle.heroPos = { x: this.heroView.x, y: this.heroView.y };
+    this.battle.specialReadyAt = 0;
+    this.handleEvents(this.battle.useSpecial());
     this.specialReadyAt = this.time.now + this.hero.special.cooldownMs;
-    const effect = this.hero.special.effect;
-    const pos = { x: this.heroView.x, y: this.heroView.y };
-    const ring = this.add.circle(pos.x, pos.y, 20, this.hero.color, 0.25).setStrokeStyle(6, 0xffffff).setDepth(7);
-    this.tweens.add({ targets: ring, radius: effect.radius, alpha: 0, duration: 400, onComplete: () => ring.destroy() });
-    for (const e of [...this.enemies]) {
-      if (Phaser.Math.Distance.Between(pos.x, pos.y, e.view.x, e.view.y) > effect.radius) continue;
-      if (effect.kind === 'shockwave') {
-        e.dist = Math.max(0, e.dist - effect.pushBack);
-        this.damage(e, effect.damage);
-      } else {
-        e.sleepUntil = this.time.now + effect.seconds * 1000;
-      }
-    }
+    this.syncEnemies();
   }
 
-  private updateSpecialButton(time: number): void {
-    const left = Math.max(0, this.specialReadyAt - time);
+  private updateSpecialButton(): void {
+    const left = Math.max(0, this.specialReadyAt - this.time.now);
     const ready = left === 0;
     this.specialBtn.setEnabled(ready);
     this.specialBtn.setLabel(ready ? `${this.hero.special.name}!` : `${this.hero.special.name} (${Math.ceil(left / 1000)})`);
@@ -521,6 +476,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private finishWave(): void {
+    this.battle = null;
     const { reward, healed, income } = this.run.endWave();
     if (this.run.won) return this.gameOver(true);
     let msg = `Welle geschafft! +${reward + income} Glut`;
@@ -531,9 +487,9 @@ export class BattleScene extends Phaser.Scene {
 
   private gameOver(won: boolean): void {
     this.phase = 'over';
-    this.enemies.forEach((e) => e.view.destroy());
-    this.enemies = [];
-    this.spawnQueue = [];
+    this.enemyViews.forEach((v) => v.view.destroy());
+    this.enemyViews.clear();
+    this.battle = null;
     this.campPanel.setVisible(false);
     this.wavePanel.setVisible(false);
     this.setHint('');

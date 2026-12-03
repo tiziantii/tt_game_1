@@ -1,10 +1,11 @@
-import { ALLIES, allyById, type AllyType } from './allies';
-import { SLOTS } from './map';
+import { allyById, drawPool, type AllyType } from './allies';
+import { generateLayout, type Layout } from './map';
+import type { Rng } from './rng';
 import { countFamilies, type FamilyCounts } from './traits';
 import { TOTAL_WAVES, waveReward } from './waves';
 
 // Der Zustand eines Laufs (ohne Grafik): Glut, Lagerfeuer, Laden, Aufstellung.
-// Die Szene fragt hier nach und ruft die Aktionen auf.
+// Jeder Lauf ist anders: eigene Karte, eigene Felder, eigene Auswahl an Verbündeten.
 
 export const START_GLUT = 10;
 export const START_FIRE = 20;
@@ -21,18 +22,29 @@ export type BuyResult =
   | { ok: true; merged: true; slot: number }
   | { ok: true; merged: false; needsSlot: true; allyId: string };
 
+export interface RunOptions {
+  layout?: Layout;
+  pool?: string[];
+}
+
 export class Run {
   glut = START_GLUT;
   fire = START_FIRE;
   wave = 0; // Anzahl abgeschlossener Wellen
   shop: (string | null)[] = [];
   freeRerolls = 1;
-  slots: (PlacedAlly | null)[] = SLOTS.map(() => null);
+  readonly layout: Layout;
+  readonly pool: string[];
+  slots: (PlacedAlly | null)[];
 
   constructor(
     readonly heroId: string,
-    private rng: () => number = Math.random,
+    private rng: Rng = Math.random,
+    options: RunOptions = {},
   ) {
+    this.layout = options.layout ?? generateLayout(rng);
+    this.pool = options.pool ?? drawPool(rng);
+    this.slots = this.layout.slots.map(() => null);
     this.rollShop();
   }
 
@@ -45,7 +57,7 @@ export class Run {
   }
 
   rollShop(): void {
-    this.shop = Array.from({ length: SHOP_SIZE }, () => ALLIES[Math.floor(this.rng() * ALLIES.length)].id);
+    this.shop = Array.from({ length: SHOP_SIZE }, () => this.pool[Math.floor(this.rng() * this.pool.length)]);
   }
 
   rerollCost(): number {
