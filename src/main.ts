@@ -1,12 +1,13 @@
 import Phaser from 'phaser';
-import { GameScene } from './scenes/GameScene';
+import { BattleScene } from './scenes/BattleScene';
+import { MenuScene } from './scenes/MenuScene';
 
 // Startpunkt des Spiels. Hier wird nur eingestellt, WIE das Spiel läuft
 // (Größe, Skalierung fürs Handy). WAS passiert, steht in den Szenen.
 new Phaser.Game({
   type: Phaser.AUTO,
   parent: 'game',
-  backgroundColor: '#7ec8a9',
+  backgroundColor: '#1d2440',
   scale: {
     mode: Phaser.Scale.FIT,
     autoCenter: Phaser.Scale.CENTER_BOTH,
@@ -14,5 +15,5 @@ new Phaser.Game({
     height: 1280, // Hochformat: passt zum Halten mit einer Hand
   },
   input: { activePointers: 2 },
-  scene: [GameScene],
+  scene: [MenuScene, BattleScene],
 });
