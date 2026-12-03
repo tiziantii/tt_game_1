@@ -1,24 +1,34 @@
-# Monster-Hüter 🐾
+# Lagerfeuer-Helden 🔥
 
-Ein eigenes Wellen-Roguelike für **Browser und Handy**. Du hütest ein kleines Monster,
-das sich gegen Wellen von Gegnern wehrt. Zwischen den Wellen fütterst du es mit
-Früchten, und **was es frisst, bestimmt, wozu es sich entwickelt** (Feuer, Wasser
-oder Pflanze). Einfach genug für Kinder, mit genug Tiefe für Erwachsene.
+Ein eigenes Wellen-Spiel für **Browser und Handy**, eine Mischung aus Tower Defense
+und Roguelike. Du beschützt ein Lagerfeuer durch die Nacht. Dein **Held** hat eine
+**Aura**, die Verbündete in seiner Nähe stärker macht, und eine **Spezialfähigkeit**.
+Zwischen den Wellen kaufst du **Verbündete** (Menschen, Tiere, Gebäude) und stellst
+sie auf. Genug aus einer Familie ergeben **Familien-Boni**, drei gleiche verschmelzen
+zu einer stärkeren Stufe. Einfach für Kinder, mit Tiefe für Jugendliche und Erwachsene.
 
-**Spielen:** https://tiziantii.github.io/tt_game_1/ (sobald GitHub Pages aktiv ist, siehe unten)
+**Spielen:** https://tiziantii.github.io/tt_game_1/
 
-## Was gerade drin ist
+## Was in der Testversion drin ist
 
-Eine erste Mini-Szene zum Ausprobieren: Das Monster folgt deinem Finger (oder der
-Maus) und frisst Früchte. Nach 5 Früchten entwickelt es sich in die Richtung, von
-der es am meisten gegessen hat, nach 12 Früchten noch einmal. Gegner und Wellen
-kommen als Nächstes.
+- **2 Helden:** Ritterin Mara (Aura: +50 % Schaden, Fähigkeit: Schildstoß) und
+  Barde Linus (Aura: schnellere Angriffe, Fähigkeit: Schlaflied)
+- **8 Verbündete** in 3 Familien, Laden mit 3 Karten, einmal pro Pause gratis neu würfeln
+- **Familien-Boni** ab 2 und 4 Stück: Menschen mehr Schaden, Tiere schneller, Gebäude mehr Reichweite für alle
+- **Verschmelzen:** 3 gleiche ergeben Stufe 2 (★★)
+- **12 Wellen** mit 3 Gegnertypen, in der letzten kommt der Nachtriese
+- Glut (Spielwährung) gibt es für besiegte Gegner und überstandene Wellen. Kein Echtgeld.
+
+**So spielst du:** Im Lager auf eine Karte tippen (kaufen), dann auf ein freies Feld
+(aufstellen). Einen aufgestellten Verbündeten antippen und dann ein freies Feld, um ihn
+umzustellen. „Los!“ startet die Welle. In der Welle mit dem Finger den Helden bewegen,
+damit seine Aura die richtigen Verbündeten stärkt, und die Fähigkeit im richtigen Moment nutzen.
 
 ## Ordner-Übersicht
 
 | Ordner | Wofür | Wer kümmert sich |
 | --- | --- | --- |
-| `src/game/` | Spielregeln ohne Grafik (Früchte, Entwicklung, später Wellen) | Programmierung + Game Design |
+| `src/game/` | Spielregeln und Zahlen ohne Grafik: Helden, Verbündete, Familien, Gegner, Wellen, Karte | Game Design + Programmierung |
 | `src/scenes/` | Was man auf dem Bildschirm sieht und anfasst | Programmierung |
 | `public/assets/sprites/` | Bilder und Figuren | Art |
 | `public/assets/sounds/` | Musik und Geräusche | Sound |
