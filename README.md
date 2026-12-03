@@ -26,6 +26,11 @@ zu einer stärkeren Stufe. Einfach für Kinder, mit Tiefe für Jugendliche und E
 - **Verschmelzen:** 3 gleiche ergeben Stufe 2 (★★), 3 von Stufe 2 ergeben Stufe 3 (★★★).
   Dabei zählen Bank und Wiese zusammen.
 - **Neu würfeln:** Nur das allererste Mal ist gratis (gut sichtbar mit „GRATIS“), danach 2 Glut.
+- **Karten sperren:** Das kleine Schloss oben rechts auf einer Karte hält sie fest. Gesperrte
+  Karten bleiben beim Neu-Würfeln und nach der Welle liegen, bis man sie kauft oder entsperrt.
+- **Musik:** Eigene, ruhige Melodie im Lager („Glühwürmchen-Ruh“) und eine abenteuerliche
+  während der Welle („Aufbruch in die Nacht“), im Stil alter Handheld-Spiele. Die Noten stehen
+  in `src/game/songs.ts`. Der runde ♪-Knopf oben schaltet die Musik aus und merkt sich das.
 - Glut (Spielwährung) gibt es für besiegte Gegner und überstandene Wellen. Kein Echtgeld.
 
 **So spielst du:**

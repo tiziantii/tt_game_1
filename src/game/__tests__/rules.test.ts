@@ -175,6 +175,29 @@ describe('Laden, Bank und Aufstellung', () => {
     expect(run.rerollCost()).toBe(2); // auch nach der Welle nicht wieder gratis
   });
 
+  it('gesperrte Karten bleiben beim Würfeln und nach der Welle', () => {
+    const run = new Run('ritterin', fixedRng([0, 0.99]), { layout: testLayout, pool: ['bogen', 'speer', 'wolf'] });
+    const kept = run.shop[1];
+    expect(run.toggleLock(1)).toBe(true);
+    for (let i = 0; i < 5; i++) {
+      run.glut = 10;
+      run.reroll();
+      expect(run.shop[1]).toBe(kept);
+    }
+    run.endWave();
+    expect(run.shop[1]).toBe(kept);
+    expect(run.toggleLock(1)).toBe(false);
+  });
+
+  it('beim Kauf geht die Sperre weg', () => {
+    const run = bogenRun();
+    run.toggleLock(0);
+    run.buy(0);
+    expect(run.locked[0]).toBe(false);
+    run.rollShop();
+    expect(run.shop[0]).toBe('bogen');
+  });
+
   it('EXP: jede Welle gibt EXP, und man kann EXP kaufen', () => {
     const run = bogenRun();
     run.endWave();
