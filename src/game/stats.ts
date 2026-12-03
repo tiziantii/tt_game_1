@@ -6,8 +6,10 @@ import { TRAITS, traitBonus, type FamilyCounts } from './traits';
 // Rechnet aus, wie stark ein Verbündeter gerade ist:
 // Grundwerte × Stufe × Familien-Bonus × Gegenstände × Helden-Aura (wenn der Held nah genug ist).
 
-export const LEVEL2_DAMAGE = 1.8;
-export const LEVEL2_RANGE = 1.1;
+/** Stärke je Stufe (★, ★★, ★★★). Stufe 2 entsteht aus 3 gleichen, Stufe 3 aus 3 Stufe-2-Einheiten. */
+export const LEVEL_DAMAGE = [1, 1.7, 2.7] as const;
+export const LEVEL_RANGE = [1, 1.1, 1.2] as const;
+export type UnitLevel = 1 | 2 | 3;
 
 export interface AllyStats {
   damage: number;
@@ -17,14 +19,14 @@ export interface AllyStats {
 
 export function allyStats(
   ally: AllyType,
-  level: 1 | 2,
+  level: UnitLevel,
   counts: FamilyCounts,
   hero: Hero,
   inAura: boolean,
   mods: Modifiers = emptyModifiers(),
 ): AllyStats {
-  let damageMul = (level === 2 ? LEVEL2_DAMAGE : 1) * (1 + mods.damage + mods.familyDamage[ally.family]);
-  let rangeMul = (level === 2 ? LEVEL2_RANGE : 1) * (1 + mods.range);
+  let damageMul = LEVEL_DAMAGE[level - 1] * (1 + mods.damage + mods.familyDamage[ally.family]);
+  let rangeMul = LEVEL_RANGE[level - 1] * (1 + mods.range);
   let speedBonus = mods.speed;
 
   for (const trait of TRAITS) {

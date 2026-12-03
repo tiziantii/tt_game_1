@@ -6,11 +6,11 @@ import { BOSSES, ENEMIES, type EnemyId } from './enemies';
 export const TOTAL_WAVES = 20;
 export const BOSS_EVERY = 5;
 /** Um so viel werden Gegner pro Welle zäher. Wichtigster Balancing-Regler. */
-export const HP_GROWTH = 1.13;
+export const HP_GROWTH = 1.16;
 
 export interface Spawn {
   enemy: EnemyId;
-  path: 0 | 1; // linker oder rechter Weg
+  path: number; // welcher Weg (im Moment gibt es nur einen)
   delayMs: number; // Zeit seit Wellenstart
   hpMul: number; // Gegner werden mit jeder Welle zäher
 }
@@ -25,7 +25,7 @@ export function waveSpawns(wave: number, roster: readonly EnemyId[]): Spawn[] {
   let t = 0;
   const add = (enemy: EnemyId, count: number, gapMs: number) => {
     for (let i = 0; i < count; i++) {
-      spawns.push({ enemy, path: (spawns.length % 2) as 0 | 1, delayMs: t, hpMul });
+      spawns.push({ enemy, path: 0, delayMs: t, hpMul });
       t += gapMs;
     }
   };
@@ -37,7 +37,7 @@ export function waveSpawns(wave: number, roster: readonly EnemyId[]): Spawn[] {
   if (isBossWave(wave)) {
     t += 1200;
     const boss = BOSSES[Math.min(BOSSES.length - 1, wave / BOSS_EVERY - 1)];
-    spawns.push({ enemy: boss, path: (wave / BOSS_EVERY) % 2 === 0 ? 1 : 0, delayMs: t, hpMul: Math.pow(HP_GROWTH, (wave - 1) * 0.6) });
+    spawns.push({ enemy: boss, path: 0, delayMs: t, hpMul: Math.pow(HP_GROWTH, (wave - 1) * 0.6) });
   }
   return spawns;
 }

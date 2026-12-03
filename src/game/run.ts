@@ -9,27 +9,44 @@ import {
   type Modifiers,
   type OwnedItem,
 } from './items';
-import { generateLayout, type Layout } from './map';
+import { canPlace, generateLayout, type Layout, type Point } from './map';
 import type { Rng } from './rng';
+import type { UnitLevel } from './stats';
 import { countFamilies, type FamilyCounts } from './traits';
 import { TOTAL_WAVES, waveReward } from './waves';
 
-// Der Zustand eines Laufs (ohne Grafik): Glut, Lagerfeuer, Laden, Aufstellung, Rucksack.
-// Jeder Lauf ist anders: eigene Karte, eigene Gegner, eigene Auswahl an Verbündeten.
+// Der Zustand eines Laufs (ohne Grafik): Glut, Feuer, Level, Laden, Bank, Aufstellung, Rucksack.
+//
+// So funktioniert das Team:
+//  - Gekaufte Verbündete landen auf der Bank (6 Plätze).
+//  - Von der Bank zieht man sie frei auf die Wiese. Wie viele auf der Wiese stehen dürfen,
+//    hängt vom Level ab (Level 1 = 1 Verbündeter, Level 2 = 2, …).
+//  - Level steigt durch EXP: jede Welle gibt EXP, und man kann EXP mit Glut kaufen.
+//  - Hat man 3 gleiche (egal ob Bank oder Wiese), verschmelzen sie zu einer höheren Stufe.
 
-export const START_GLUT = 10;
+export const START_GLUT = 8;
 export const START_FIRE = 20;
 export const SHOP_SIZE = 3;
 export const REROLL_COST = 2;
+export const BENCH_SIZE = 6;
+export const MAX_LEVEL = 8;
+export const EXP_PER_WAVE = 2;
+export const EXP_BUY_COST = 4; // Glut
+export const EXP_BUY_AMOUNT = 4;
+/** EXP, die man braucht, um von Level n auf n+1 zu kommen (Index 0 = von 1 auf 2). */
+export const EXP_TO_NEXT = [2, 4, 8, 12, 18, 26, 34] as const;
 
-export interface PlacedAlly {
+export interface Unit {
+  uid: number;
   allyId: string;
-  level: 1 | 2;
+  level: UnitLevel;
 }
 
+export interface BoardUnit extends Unit, Point {}
+
 export type BuyResult =
-  | { ok: false; reason: 'zu-teuer' | 'feld-belegt' | 'leer' }
-  | { ok: true; merged: boolean; slot: number };
+  | { ok: false; reason: 'zu-teuer' | 'bank-voll' | 'leer' }
+  | { ok: true; uid: number; merged: UnitLevel | null };
 
 export interface RunOptions {
   layout?: Layout;
@@ -41,16 +58,20 @@ export class Run {
   glut = START_GLUT;
   fire = START_FIRE;
   wave = 0; // Anzahl abgeschlossener Wellen
+  level = 1;
+  exp = 0; // EXP im aktuellen Level
   shop: (string | null)[] = [];
-  freeRerolls = 1;
+  /** Nur das allererste Neu-Würfeln des Laufs ist gratis. */
+  freeRerollUsed = false;
   items: OwnedItem[] = [];
-  /** Kisten, die in der letzten Welle gefallen sind und noch geöffnet werden. */
   chests: ChestKind[] = [];
   revivesUsed = 0;
+  board: BoardUnit[] = [];
+  bench: (Unit | null)[] = Array.from({ length: BENCH_SIZE }, () => null);
   readonly layout: Layout;
   readonly pool: string[];
   readonly roster: EnemyId[];
-  slots: (PlacedAlly | null)[];
+  private nextUid = 1;
 
   constructor(
     readonly heroId: string,
@@ -60,9 +81,10 @@ export class Run {
     this.layout = options.layout ?? generateLayout(rng);
     this.pool = options.pool ?? drawPool(rng);
     this.roster = options.roster ?? drawRoster(rng);
-    this.slots = this.layout.slots.map(() => null);
     this.rollShop();
   }
+
+  // ---------- allgemein ----------
 
   get mods(): Modifiers {
     return modifiersFor(this.items);
@@ -80,46 +102,62 @@ export class Run {
     return this.fire > 0 && this.wave >= TOTAL_WAVES;
   }
 
+  /** Wie viele Verbündete gleichzeitig auf der Wiese stehen dürfen. */
+  get teamSize(): number {
+    return this.level;
+  }
+
+  get expNeeded(): number {
+    return this.level >= MAX_LEVEL ? 0 : EXP_TO_NEXT[this.level - 1];
+  }
+
+  familyCounts(): FamilyCounts {
+    const counts = countFamilies(this.board.map((u) => u.allyId));
+    const extra = this.mods.extraFamily;
+    return { menschen: counts.menschen + extra, tiere: counts.tiere + extra, gebaeude: counts.gebaeude + extra };
+  }
+
+  // ---------- Level ----------
+
+  gainExp(amount: number): number {
+    let levels = 0;
+    this.exp += amount;
+    while (this.level < MAX_LEVEL && this.exp >= this.expNeeded) {
+      this.exp -= this.expNeeded;
+      this.level += 1;
+      levels += 1;
+    }
+    if (this.level >= MAX_LEVEL) this.exp = 0;
+    return levels;
+  }
+
+  canBuyExp(): boolean {
+    return this.level < MAX_LEVEL && this.glut >= EXP_BUY_COST;
+  }
+
+  buyExp(): number {
+    if (!this.canBuyExp()) return -1;
+    this.glut -= EXP_BUY_COST;
+    return this.gainExp(EXP_BUY_AMOUNT);
+  }
+
+  // ---------- Laden ----------
+
   rollShop(): void {
     this.shop = Array.from({ length: SHOP_SIZE }, () => this.pool[Math.floor(this.rng() * this.pool.length)]);
   }
 
   rerollCost(): number {
-    return this.freeRerolls > 0 ? 0 : REROLL_COST;
+    return this.freeRerollUsed ? REROLL_COST : 0;
   }
 
   reroll(): boolean {
     const cost = this.rerollCost();
     if (this.glut < cost) return false;
     this.glut -= cost;
-    if (this.freeRerolls > 0) this.freeRerolls -= 1;
+    this.freeRerollUsed = true;
     this.rollShop();
     return true;
-  }
-
-  placedIds(): string[] {
-    return this.slots.filter((s): s is PlacedAlly => s !== null).map((s) => s.allyId);
-  }
-
-  familyCounts(): FamilyCounts {
-    const counts = countFamilies(this.placedIds());
-    const extra = this.mods.extraFamily;
-    return { menschen: counts.menschen + extra, tiere: counts.tiere + extra, gebaeude: counts.gebaeude + extra };
-  }
-
-  freeSlots(): number[] {
-    return this.slots.flatMap((s, i) => (s === null ? [i] : []));
-  }
-
-  /** Gleiche Verbündete (Stufe 1) auf dem Feld, mit denen ein Kauf verschmelzen würde. */
-  private twinsOf(allyId: string): number[] {
-    return this.slots.flatMap((s, i) => (s && s.allyId === allyId && s.level === 1 ? [i] : []));
-  }
-
-  /** Würde der Kauf dieser Karte sofort zu Stufe 2 verschmelzen? */
-  wouldMerge(index: number): boolean {
-    const allyId = this.shop[index];
-    return !!allyId && this.twinsOf(allyId).length >= this.mods.mergeNeeds - 1;
   }
 
   canAfford(index: number): boolean {
@@ -127,58 +165,143 @@ export class Run {
     return !!allyId && this.glut >= allyById(allyId).cost;
   }
 
-  /**
-   * Kauft Karte `index` und stellt sie auf Feld `slot` – in einem Schritt.
-   * Erst wenn ein Feld gewählt ist, wird bezahlt. So kann man jederzeit abbrechen.
-   * Würde der Kauf verschmelzen, ist das Feld egal (slot darf dann null sein).
-   */
-  buy(index: number, slot: number | null): BuyResult {
+  /** Alle Einheiten (Wiese und Bank). */
+  allUnits(): Unit[] {
+    return [...this.board, ...this.bench.filter((u): u is Unit => u !== null)];
+  }
+
+  /** Würde der Kauf dieser Karte sofort verschmelzen? */
+  wouldMerge(index: number): boolean {
+    const allyId = this.shop[index];
+    if (!allyId) return false;
+    return this.allUnits().filter((u) => u.allyId === allyId && u.level === 1).length >= this.mods.mergeNeeds - 1;
+  }
+
+  /** Kauft Karte `index`. Die Einheit kommt auf die Bank, oder verschmilzt direkt. */
+  buy(index: number): BuyResult {
     const allyId = this.shop[index];
     if (!allyId) return { ok: false, reason: 'leer' };
     const ally = allyById(allyId);
     if (this.glut < ally.cost) return { ok: false, reason: 'zu-teuer' };
+    const merge = this.wouldMerge(index);
+    const benchSlot = this.bench.indexOf(null);
+    if (!merge && benchSlot < 0) return { ok: false, reason: 'bank-voll' };
 
-    const twins = this.twinsOf(allyId);
-    if (twins.length >= this.mods.mergeNeeds - 1) {
-      const keep = slot !== null && twins.includes(slot) ? slot : twins[0];
-      this.glut -= ally.cost;
-      this.shop[index] = null;
-      for (const t of twins.slice(0, this.mods.mergeNeeds - 1)) this.slots[t] = null;
-      this.slots[keep] = { allyId, level: 2 };
-      return { ok: true, merged: true, slot: keep };
-    }
-
-    if (slot === null || this.slots[slot] !== null) return { ok: false, reason: 'feld-belegt' };
     this.glut -= ally.cost;
     this.shop[index] = null;
-    this.slots[slot] = { allyId, level: 1 };
-    return { ok: true, merged: false, slot };
+    const unit: Unit = { uid: this.nextUid++, allyId, level: 1 };
+    if (merge) {
+      const result = this.mergeWith(unit);
+      return { ok: true, uid: result.uid, merged: result.level };
+    }
+    this.bench[benchSlot] = unit;
+    return { ok: true, uid: unit.uid, merged: null };
   }
 
-  /** Umstellen. Ist das Ziel belegt, tauschen beide die Plätze. */
-  move(from: number, to: number): boolean {
-    if (!this.slots[from] || from === to) return false;
-    [this.slots[from], this.slots[to]] = [this.slots[to], this.slots[from]];
+  /**
+   * Verschmilzt eine neue Einheit mit gleichen vorhandenen. Die neue Stufe bleibt dort stehen,
+   * wo die erste passende Einheit war (Wiese bevorzugt). Kann mehrfach hintereinander passieren.
+   */
+  private mergeWith(unit: Unit): Unit {
+    let current = unit;
+    let placedOnBoard = false;
+    for (;;) {
+      const needs = this.mods.mergeNeeds;
+      const same = this.allUnits().filter((u) => u.allyId === current.allyId && u.level === current.level && u.uid !== current.uid);
+      if (same.length < needs - 1 || current.level >= 3) break;
+      const used = same
+        .sort((a, b) => Number(this.isOnBoard(b.uid)) - Number(this.isOnBoard(a.uid)))
+        .slice(0, needs - 1);
+      const keep = used[0];
+      for (const u of used.slice(1)) this.removeUnit(u.uid);
+      if (placedOnBoard) this.removeUnit(current.uid);
+      keep.level = (current.level + 1) as UnitLevel;
+      current = keep;
+      placedOnBoard = true; // `current` steht jetzt schon irgendwo
+    }
+    return current;
+  }
+
+  isOnBoard(uid: number): boolean {
+    return this.board.some((u) => u.uid === uid);
+  }
+
+  findUnit(uid: number): Unit | undefined {
+    return this.allUnits().find((u) => u.uid === uid);
+  }
+
+  private removeUnit(uid: number): void {
+    this.board = this.board.filter((u) => u.uid !== uid);
+    this.bench = this.bench.map((u) => (u && u.uid === uid ? null : u));
+  }
+
+  // ---------- Aufstellen ----------
+
+  /** Ist das ein erlaubter Platz für diese Einheit? */
+  canPlaceAt(uid: number, p: Point): boolean {
+    const others = this.board.filter((u) => u.uid !== uid);
+    return canPlace(this.layout, p, others);
+  }
+
+  /** Einheit von der Bank auf die Wiese stellen, oder auf der Wiese verschieben. */
+  place(uid: number, where: Point): 'ok' | 'team-voll' | 'kein-platz' {
+    const p = { x: Math.round(where.x), y: Math.round(where.y) };
+    if (!this.canPlaceAt(uid, p)) return 'kein-platz';
+    const onBoard = this.board.find((u) => u.uid === uid);
+    if (onBoard) {
+      onBoard.x = p.x;
+      onBoard.y = p.y;
+      return 'ok';
+    }
+    const benchIndex = this.bench.findIndex((u) => u?.uid === uid);
+    if (benchIndex < 0) return 'kein-platz';
+    if (this.board.length >= this.teamSize) return 'team-voll';
+    const unit = this.bench[benchIndex]!;
+    this.bench[benchIndex] = null;
+    this.board.push({ ...unit, x: p.x, y: p.y });
+    return 'ok';
+  }
+
+  /** Einheit auf einen Bankplatz legen (von der Wiese oder einem anderen Bankplatz). Tauscht, wenn besetzt. */
+  toBench(uid: number, benchIndex: number): boolean {
+    if (benchIndex < 0 || benchIndex >= BENCH_SIZE) return false;
+    const target = this.bench[benchIndex];
+    const fromBench = this.bench.findIndex((u) => u?.uid === uid);
+    if (fromBench >= 0) {
+      [this.bench[fromBench], this.bench[benchIndex]] = [target, this.bench[fromBench]];
+      return true;
+    }
+    const onBoard = this.board.find((u) => u.uid === uid);
+    if (!onBoard) return false;
+    const unit: Unit = { uid: onBoard.uid, allyId: onBoard.allyId, level: onBoard.level };
+    if (target) {
+      // Tauschen: die Bank-Einheit geht an den Platz auf der Wiese
+      this.board = this.board.map((u) => (u.uid === uid ? { ...target, x: onBoard.x, y: onBoard.y } : u));
+    } else {
+      this.board = this.board.filter((u) => u.uid !== uid);
+    }
+    this.bench[benchIndex] = unit;
     return true;
   }
 
-  sellValue(slot: number): number {
-    const placed = this.slots[slot];
-    if (!placed) return 0;
-    const cost = allyById(placed.allyId).cost;
-    return placed.level === 2 ? cost * 2 : Math.max(1, cost - 1);
+  sellValue(uid: number): number {
+    const unit = this.findUnit(uid);
+    if (!unit) return 0;
+    const cost = allyById(unit.allyId).cost;
+    return unit.level === 1 ? Math.max(1, cost - 1) : cost * (unit.level === 2 ? 2 : 6);
   }
 
-  sell(slot: number): number {
-    const value = this.sellValue(slot);
+  sell(uid: number): number {
+    const value = this.sellValue(uid);
     if (value > 0) {
       this.glut += value;
-      this.slots[slot] = null;
+      this.removeUnit(uid);
     }
     return value;
   }
 
-  /** Feuer verliert Lebenspunkte, wenn ein Gegner durchkommt. Die Ewige Flamme rettet einmal. */
+  // ---------- Feuer, Kisten, Wellen ----------
+
   hitFire(amount: number): boolean {
     this.fire = Math.max(0, this.fire - amount);
     if (this.fire === 0 && this.revivesUsed < this.mods.revives) {
@@ -189,7 +312,6 @@ export class Run {
     return false;
   }
 
-  /** Nächste Kiste öffnen: 3 Gegenstände zur Auswahl. */
   openChest(): { kind: ChestKind; choices: OwnedItem[] } | null {
     const kind = this.chests.shift();
     if (!kind) return null;
@@ -200,7 +322,6 @@ export class Run {
     return this.items.length >= BACKPACK_SIZE;
   }
 
-  /** Gegenstand nehmen. Ist der Rucksack voll, muss `replace` sagen, welcher raus soll (wird verkauft). */
   takeItem(item: OwnedItem, replace?: number): boolean {
     const maxBefore = this.fireMax;
     if (!this.backpackFull()) {
@@ -210,29 +331,27 @@ export class Run {
       this.glut += SELL_ITEM_GLUT[this.items[replace].rarity];
       this.items[replace] = item;
     }
-    // Mehr Holz = mehr Feuer sofort; weniger Holz = Feuer höchstens so groß wie erlaubt.
     this.fire = Math.max(1, Math.min(this.fireMax, this.fire + Math.max(0, this.fireMax - maxBefore)));
     return true;
   }
 
-  /** Nach einer überstandenen Welle: Belohnung, Heilung, neuer Laden. */
-  endWave(): { reward: number; healed: number; income: number } {
+  /** Nach einer überstandenen Welle: Belohnung, EXP, Heilung, neuer Laden. */
+  endWave(): { reward: number; healed: number; income: number; levelUps: number } {
     this.wave += 1;
     const reward = waveReward(this.wave);
     const mods = this.mods;
     let healed = 0;
     let income = mods.incomePerWave;
-    for (const s of this.slots) {
-      if (!s) continue;
-      const ally: AllyType = allyById(s.allyId);
-      const mul = s.level === 2 ? 2 : 1;
+    for (const u of this.board) {
+      const ally: AllyType = allyById(u.allyId);
+      const mul = u.level;
       if (ally.ability.kind === 'heal') healed += ally.ability.perWave * mul;
       if (ally.ability.kind === 'income') income += ally.ability.perWave * mul;
     }
     this.glut += reward + income;
     this.fire = Math.min(this.fireMax, this.fire + healed);
-    this.freeRerolls = 1;
+    const levelUps = this.gainExp(EXP_PER_WAVE);
     this.rollShop();
-    return { reward, healed, income };
+    return { reward, healed, income, levelUps };
   }
 }
