@@ -33,6 +33,7 @@ Alle Werte sind in `src/game/` und können ohne Programmierkenntnisse angepasst 
 | `items.ts` | Gegenstände, Stufen, Kisten, Rucksack |
 | `combat.ts` | Ablauf des Kampfs (wer trifft wen, Kisten, Boss-Besonderheiten) |
 | `sim.ts` | Balancing-Simulation mit Computer-Spielern |
+| `songs.ts` | Die Musik als Noten (Lager ruhig, Welle abenteuerlich) |
 | `run.ts` | Startwerte (Glut, Feuer), Level und EXP, Laden, Bank, Verschmelzen |
 
 ## Stand der Testversion
@@ -49,7 +50,9 @@ Alle Werte sind in `src/game/` und können ohne Programmierkenntnisse angepasst 
 - [x] Erstes grobes Balancing per Simulation
 - [ ] Feines Balancing nach echten Testrunden
 - [ ] Held kann Verbündete tragen und in der Welle umstellen
-- [ ] Echte Grafiken und Sounds
+- [x] Eigene Musik für Lager und Welle, Ton-aus-Knopf
+- [x] Karten im Laden sperren
+- [ ] Geräusche (Treffer, Kaufen, Level)
 - [ ] Weitere Helden und Verbündete
 
 ## Balancing

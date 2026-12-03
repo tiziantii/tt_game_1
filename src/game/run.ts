@@ -61,6 +61,8 @@ export class Run {
   level = 1;
   exp = 0; // EXP im aktuellen Level
   shop: (string | null)[] = [];
+  /** Gesperrte Karten bleiben beim Neu-Würfeln und nach der Welle im Laden liegen. */
+  locked: boolean[] = Array.from({ length: SHOP_SIZE }, () => false);
   /** Nur das allererste Neu-Würfeln des Laufs ist gratis. */
   freeRerollUsed = false;
   items: OwnedItem[] = [];
@@ -144,7 +146,16 @@ export class Run {
   // ---------- Laden ----------
 
   rollShop(): void {
-    this.shop = Array.from({ length: SHOP_SIZE }, () => this.pool[Math.floor(this.rng() * this.pool.length)]);
+    this.shop = Array.from({ length: SHOP_SIZE }, (_, i) =>
+      this.locked[i] && this.shop[i] ? this.shop[i] : this.pool[Math.floor(this.rng() * this.pool.length)],
+    );
+  }
+
+  /** Karte sperren oder entsperren. Gibt den neuen Zustand zurück. */
+  toggleLock(index: number): boolean {
+    if (!this.shop[index]) return false;
+    this.locked[index] = !this.locked[index];
+    return this.locked[index];
   }
 
   rerollCost(): number {
@@ -189,6 +200,7 @@ export class Run {
 
     this.glut -= ally.cost;
     this.shop[index] = null;
+    this.locked[index] = false;
     const unit: Unit = { uid: this.nextUid++, allyId, level: 1 };
     if (merge) {
       const result = this.mergeWith(unit);

@@ -19,7 +19,8 @@ import { LEVEL_RANGE, auraRadius, specialCooldown, type UnitLevel } from '../gam
 import { TRAITS, traitBonus, traitChipText, traitDescription } from '../game/traits';
 import { TOTAL_WAVES, isBossWave } from '../game/waves';
 import { BOSSES, ENEMIES } from '../game/enemies';
-import { FONT, button, flame, text, type Button } from './ui';
+import { music } from '../audio/music';
+import { FONT, button, flame, muteButton, roundRect, text, type Button, type RoundRect } from './ui';
 import { FIRE_SPRITE, allySprite, enemyScale, enemySprite, heroSprite, pixelSprite, preloadSprites } from './sprites';
 
 // Die eigentliche Spielszene.
@@ -43,6 +44,9 @@ const CARD_W = 150;
 const CARD_H = 172;
 const CARD_Y = 1185;
 const cardX = (i: number) => 85 + i * 160;
+const LOCK_DX = CARD_W / 2 - 20; // Schloss-Knopf oben rechts auf der Karte
+const LOCK_DY = -CARD_H / 2 + 20;
+const ICE = 0x7fd4ff; // Farbe für gesperrte Karten
 const SIDE_X = 600;
 const SIDE_W = 220;
 const UNIT_HIT = 40;
@@ -80,7 +84,7 @@ export class BattleScene extends Phaser.Scene {
 
   private allyViews = new Map<number, AllyView>();
   private benchViews: Phaser.GameObjects.Container[] = [];
-  private benchSlots: Phaser.GameObjects.Rectangle[] = [];
+  private benchSlots: RoundRect[] = [];
   private enemyViews = new Map<number, EnemyView>();
 
   private drag: Drag | null = null;
@@ -94,9 +98,9 @@ export class BattleScene extends Phaser.Scene {
   private glutBox!: Phaser.GameObjects.Container;
   private hudLevel!: Phaser.GameObjects.Text;
   private hudTeam!: Phaser.GameObjects.Text;
-  private expFill!: Phaser.GameObjects.Rectangle;
+  private expFill!: RoundRect;
   private expText!: Phaser.GameObjects.Text;
-  private traitViews: { title: Phaser.GameObjects.Text; effect: Phaser.GameObjects.Text; bg: Phaser.GameObjects.Rectangle }[] = [];
+  private traitViews: { title: Phaser.GameObjects.Text; effect: Phaser.GameObjects.Text; bg: RoundRect }[] = [];
   private backpackViews: Phaser.GameObjects.Container[] = [];
   private hint!: Phaser.GameObjects.Text;
   private fireFlames: (Phaser.GameObjects.Arc | Phaser.GameObjects.Image)[] = [];
@@ -112,7 +116,7 @@ export class BattleScene extends Phaser.Scene {
   private startBtn!: Button;
   private wavePanel!: Phaser.GameObjects.Container;
   private specialBtn!: Button;
-  private specialFill!: Phaser.GameObjects.Rectangle;
+  private specialFill!: RoundRect;
   private modal: Phaser.GameObjects.Container | null = null;
 
   constructor() {
@@ -221,14 +225,15 @@ export class BattleScene extends Phaser.Scene {
     // Zeile 1: Welle, Feuer, Glut
     this.hudWave = text(this, 20, 12, '', 30, '#ffffff', true).setDepth(10);
     this.hudFire = text(this, 250, 16, '', 26, '#ffb08a', true).setDepth(10);
-    const bg = this.add.rectangle(0, 0, 170, 64, 0x3a2414).setStrokeStyle(4, 0xffa040);
+    muteButton(this, 500, 36).setDepth(10);
+    const bg = roundRect(this, 0, 0, 170, 64, 0x3a2414, 1, 22).setStroke(4, 0xffa040);
     this.hudGlut = text(this, -15, 0, '0', 38, '#ffcf6e', true).setOrigin(0, 0.5);
     this.glutBox = this.add.container(625, 40, [bg, flame(this, -45, 0, 1.1), this.hudGlut]).setDepth(10);
 
     // Zeile 2: Level, EXP-Balken, Teamgröße
     this.hudLevel = text(this, 20, 62, '', 24, '#9dffb0', true).setDepth(10);
-    this.add.rectangle(130, 75, 170, 22, 0x232a4a).setOrigin(0, 0.5).setStrokeStyle(2, 0x9dffb0).setDepth(10);
-    this.expFill = this.add.rectangle(131, 75, 0, 18, GREEN).setOrigin(0, 0.5).setDepth(10);
+    roundRect(this, 130, 75, 170, 22, 0x232a4a, 1, 11).setBoxOrigin(0, 0.5).setStroke(2, 0x9dffb0).setDepth(10);
+    this.expFill = roundRect(this, 131, 75, 0, 18, GREEN, 1, 9).setBoxOrigin(0, 0.5).setDepth(10);
     this.expText = text(this, 215, 75, '', 16, '#ffffff', true).setOrigin(0.5).setDepth(11);
     this.hudTeam = text(this, 312, 62, '', 24, '#ffffff', true).setDepth(10);
 
@@ -240,10 +245,10 @@ export class BattleScene extends Phaser.Scene {
     // Zeile 3: Familien und was sie bewirken (antippen = Erklärung)
     TRAITS.forEach((trait, i) => {
       const x = 12 + i * 236;
-      const chip = this.add.rectangle(x, 129, 228, 38, 0x232a4a).setOrigin(0, 0.5).setStrokeStyle(2, FAMILY_COLORS[trait.family]).setDepth(10);
+      const chip = roundRect(this, x, 129, 228, 38, 0x232a4a, 1, 12).setBoxOrigin(0, 0.5).setStroke(2, FAMILY_COLORS[trait.family]).setDepth(10);
       const title = text(this, x + 8, 112, '', 15, '#ffffff', true).setDepth(11);
       const effect = text(this, x + 8, 129, '', 14, '#c9d2f5').setDepth(11);
-      chip.setInteractive({ useHandCursor: true }).on('pointerdown', () => this.setHint(`${FAMILY_NAMES[trait.family]}: ${traitDescription(trait)}.\nZählt nur Verbündete auf der Wiese.`));
+      chip.makeInteractive().on('pointerdown', () => this.setHint(`${FAMILY_NAMES[trait.family]}: ${traitDescription(trait)}.\nZählt nur Verbündete auf der Wiese.`));
       this.traitViews.push({ title, effect, bg: chip });
     });
 
@@ -254,7 +259,7 @@ export class BattleScene extends Phaser.Scene {
   private createBench(): void {
     this.add.rectangle(360, (FIELD_BOTTOM + SHOP_TOP) / 2, 720, SHOP_TOP - FIELD_BOTTOM, 0x232a3f).setDepth(1);
     for (let i = 0; i < BENCH_SIZE; i++) {
-      this.benchSlots.push(this.add.rectangle(benchX(i), BENCH_Y, BENCH_W, BENCH_H, 0x2c3560, 0.6).setStrokeStyle(3, 0x4a5590).setDepth(1));
+      this.benchSlots.push(roundRect(this, benchX(i), BENCH_Y, BENCH_W, BENCH_H, 0x2c3560, 0.6, 18).setStroke(3, 0x4a5590).setDepth(1));
     }
     for (let i = 0; i < BENCH_SIZE; i++) text(this, benchX(i), BENCH_Y, 'Bank', 16, '#4a5590', true).setOrigin(0.5).setDepth(1);
   }
@@ -266,7 +271,7 @@ export class BattleScene extends Phaser.Scene {
     this.expBtn = button(this, SIDE_X, 1190, SIDE_W, 58, `EXP +${EXP_BUY_AMOUNT}  (${EXP_BUY_COST} Glut)`, GREEN, () => this.onBuyExp(), 21);
     this.startBtn = button(this, SIDE_X, 1250, SIDE_W, 52, 'Los!', 0xe0763a, () => this.startWave(), 28);
     // Gut sichtbares „GRATIS“-Schild am Würfel-Knopf
-    const badgeBg = this.add.rectangle(0, 0, 92, 30, 0xffcf6e).setStrokeStyle(3, 0xffffff);
+    const badgeBg = roundRect(this, 0, 0, 92, 30, 0xffcf6e, 1, 15).setStroke(3, 0xffffff);
     const badgeText = text(this, 0, 0, 'GRATIS', 18, '#1d2440', true).setOrigin(0.5);
     this.freeBadge = this.add.container(SIDE_X + 70, 1094, [badgeBg, badgeText]).setAngle(8);
     this.campPanel.add([this.rerollBtn.container, this.expBtn.container, this.startBtn.container, this.freeBadge]);
@@ -280,7 +285,7 @@ export class BattleScene extends Phaser.Scene {
   private createWavePanel(): void {
     this.wavePanel = this.add.container(0, 0).setDepth(8);
     this.wavePanel.add(this.add.rectangle(360, (SHOP_TOP + 1280) / 2, 720, 1280 - SHOP_TOP, 0x151a30));
-    this.specialFill = this.add.rectangle(360 - 210, 1185, 420, 110, 0xffffff, 0.25).setOrigin(0, 0.5);
+    this.specialFill = roundRect(this, 360 - 210, 1185, 420, 110, 0xffffff, 0.25, 26).setBoxOrigin(0, 0.5);
     this.specialBtn = button(this, 360, 1185, 420, 110, this.hero.special.name, this.hero.color, () => this.useSpecial(), 36);
     this.wavePanel.add([this.specialBtn.container, this.specialFill]);
   }
@@ -315,6 +320,17 @@ export class BattleScene extends Phaser.Scene {
     return best;
   }
 
+  /** Schloss oben rechts auf einer Karte (etwas größer zum Antippen als gezeichnet). */
+  private lockAt(p: Point): number | null {
+    for (let i = 0; i < this.cards.length; i++) {
+      if (!this.run.shop[i]) continue;
+      const lx = cardX(i) + LOCK_DX;
+      const ly = CARD_Y + LOCK_DY;
+      if (Math.abs(p.x - lx) <= 28 && Math.abs(p.y - ly) <= 28) return i;
+    }
+    return null;
+  }
+
   private cardAt(p: Point): number | null {
     for (let i = 0; i < this.cards.length; i++) {
       if (Math.abs(p.x - cardX(i)) <= CARD_W / 2 && Math.abs(p.y - CARD_Y) <= CARD_H / 2) return i;
@@ -339,6 +355,14 @@ export class BattleScene extends Phaser.Scene {
     }
     if (this.phase !== 'camp') return;
 
+    const lock = this.lockAt(pt);
+    if (lock !== null) {
+      const locked = this.run.toggleLock(lock);
+      this.setHint(locked ? 'Gesperrt: Diese Karte bleibt beim Neu-Würfeln und nach der Welle liegen.' : 'Entsperrt.');
+      this.refreshShop();
+      this.drag = null;
+      return;
+    }
     const card = this.cardAt(pt);
     if (card !== null && this.run.shop[card]) {
       this.drag = { kind: 'card', index: card, start: pt, moved: false };
@@ -592,6 +616,7 @@ export class BattleScene extends Phaser.Scene {
   // ---------- Lager-Phase ----------
 
   private enterCamp(): void {
+    music.play('camp');
     this.phase = 'camp';
     this.campPanel.setVisible(true);
     this.wavePanel.setVisible(false);
@@ -615,14 +640,16 @@ export class BattleScene extends Phaser.Scene {
     this.run.shop.forEach((allyId, i) => {
       const card = this.add.container(cardX(i), CARD_Y);
       if (allyId === null) {
-        card.add(this.add.rectangle(0, 0, CARD_W, CARD_H, 0x232a4a).setStrokeStyle(3, 0x3a4470));
+        card.add(roundRect(this, 0, 0, CARD_W, CARD_H, 0x232a4a, 1, 20).setStroke(3, 0x3a4470));
         card.add(text(this, 0, 0, 'gekauft', 22, '#6d78a8').setOrigin(0.5));
       } else {
         const ally = allyById(allyId);
         const affordable = this.run.canAfford(i);
         const merge = this.run.wouldMerge(i);
         const owned = this.run.allUnits().filter((u) => u.allyId === allyId && u.level === 1).length;
-        card.add(this.add.rectangle(0, 0, CARD_W, CARD_H, merge ? 0x4a4020 : 0x2c3560).setStrokeStyle(merge ? 6 : 4, merge ? 0xffcf6e : FAMILY_COLORS[ally.family]));
+        const locked = this.run.locked[i];
+        const border = merge ? 0xffcf6e : locked ? ICE : FAMILY_COLORS[ally.family];
+        card.add(roundRect(this, 0, 0, CARD_W, CARD_H, merge ? 0x4a4020 : locked ? 0x24405a : 0x2c3560, 1, 20).setStroke(merge || locked ? 6 : 4, border));
         card.add(this.allyToken(allyId, 1, false).setPosition(0, -46).setScale(0.8));
         card.add(text(this, 0, -6, ally.name, 18, '#ffffff', true).setOrigin(0.5).setWordWrapWidth(CARD_W - 8));
         const sub = merge ? '★★ verschmilzt!' : owned > 0 ? `${FAMILY_NAMES[ally.family]} · ${owned}/3` : FAMILY_NAMES[ally.family];
@@ -630,6 +657,7 @@ export class BattleScene extends Phaser.Scene {
         card.add(flame(this, -26, 58, 0.55));
         card.add(text(this, -12, 58, `${ally.cost}`, 24, affordable ? '#ffcf6e' : '#a05a5a', true).setOrigin(0, 0.5));
         card.setAlpha(affordable ? 1 : 0.55);
+        card.add(this.lockIcon(LOCK_DX, LOCK_DY, locked));
       }
       this.campPanel.add(card);
       this.cards.push(card);
@@ -639,7 +667,7 @@ export class BattleScene extends Phaser.Scene {
     const free = cost === 0;
     this.rerollBtn.setLabel(free ? 'Neu würfeln' : `Neu würfeln · ${cost} Glut`);
     this.rerollBtn.label.setFontSize(free ? 24 : 20);
-    this.rerollBtn.bg.setFillStyle(free ? GREEN : 0x5b6aa8);
+    this.rerollBtn.setColor(free ? GREEN : 0x5b6aa8);
     this.rerollBtn.setEnabled(this.run.glut >= cost);
     this.freeBadge.setVisible(free);
     if (free && !this.rerollPulse) {
@@ -651,6 +679,22 @@ export class BattleScene extends Phaser.Scene {
     const maxed = this.run.level >= MAX_LEVEL;
     this.expBtn.setLabel(maxed ? 'Höchstes Level' : `EXP +${EXP_BUY_AMOUNT}  (${EXP_BUY_COST} Glut)`);
     this.expBtn.setEnabled(this.run.canBuyExp());
+  }
+
+  /** Kleines Schloss: zu = gesperrt (blau), offen = frei. */
+  private lockIcon(x: number, y: number, locked: boolean): Phaser.GameObjects.Container {
+    const bg = this.add.circle(0, 0, 17, locked ? ICE : 0x1d2440, locked ? 1 : 0.85).setStrokeStyle(2, locked ? 0xffffff : 0x6d78a8);
+    const g = this.add.graphics();
+    const col = locked ? 0x1d2440 : 0xc9d2f5;
+    g.lineStyle(3, col, 1);
+    g.beginPath();
+    // Bügel: geschlossen sitzt er mittig, offen ist er nach rechts hochgeklappt
+    if (locked) g.arc(0, -3, 6, Math.PI, 0, false);
+    else g.arc(4, -6, 6, Math.PI * 1.15, Math.PI * 0.05, false);
+    g.strokePath();
+    g.fillStyle(col, 1);
+    g.fillRoundedRect(-8, -2, 16, 12, 3);
+    return this.add.container(x, y, [bg, g]);
   }
 
   /** Zeichnet alle Einheiten neu: auf der Wiese und auf der Bank. */
@@ -668,7 +712,7 @@ export class BattleScene extends Phaser.Scene {
     this.benchViews = this.run.bench.map((u: Unit | null, i) => {
       const c = this.add.container(benchX(i), BENCH_Y + 6).setDepth(3);
       if (!u) return c;
-      if (this.selected === u.uid) c.add(this.add.rectangle(0, -6, BENCH_W, BENCH_H, 0xffcf6e, 0.25).setStrokeStyle(4, 0xffcf6e));
+      if (this.selected === u.uid) c.add(roundRect(this, 0, -6, BENCH_W, BENCH_H, 0xffcf6e, 0.25, 18).setStroke(4, 0xffcf6e));
       c.add(this.allyToken(u.allyId, u.level).setScale(0.85));
       return c;
     });
@@ -676,7 +720,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private highlightBench(index: number | null): void {
-    this.benchSlots.forEach((s, i) => s.setStrokeStyle(index === i ? 5 : 3, index === i ? 0x9dffb0 : 0x4a5590));
+    this.benchSlots.forEach((s, i) => s.setStroke(index === i ? 5 : 3, index === i ? 0x9dffb0 : 0x4a5590));
   }
 
   private allyToken(allyId: string, level: UnitLevel, stars = true): Phaser.GameObjects.Container {
@@ -726,14 +770,14 @@ export class BattleScene extends Phaser.Scene {
   private itemCard(item: OwnedItem, x: number, y: number, w: number, h: number, onPick: () => void): Phaser.GameObjects.Container {
     const def = itemById(item.itemId);
     const color = RARITY_COLORS[item.rarity];
-    const bg = this.add.rectangle(0, 0, w, h, 0x2c3560).setStrokeStyle(5, color);
-    const icon = this.add.rectangle(-w / 2 + 50, 0, 64, 64, color).setStrokeStyle(3, 0xffffff);
+    const bg = roundRect(this, 0, 0, w, h, 0x2c3560, 1, 22).setStroke(5, color);
+    const icon = roundRect(this, -w / 2 + 50, 0, 64, 64, color, 1, 14).setStroke(3, 0xffffff);
     const letter = text(this, -w / 2 + 50, 0, def.letter, 34, '#1d2440', true).setOrigin(0.5);
     const name = text(this, -w / 2 + 100, -h / 2 + 14, def.name, 26, '#ffffff', true);
     const rarity = text(this, w / 2 - 14, -h / 2 + 18, RARITY_NAMES[item.rarity], 18, Phaser.Display.Color.IntegerToColor(color).rgba, true).setOrigin(1, 0);
     const desc = text(this, -w / 2 + 100, -h / 2 + 50, itemText(item), 21, '#dfe6ff').setWordWrapWidth(w - 120).setAlign('left');
     const c = this.add.container(x, y, [bg, icon, letter, name, rarity, desc]);
-    bg.setInteractive({ useHandCursor: true }).on('pointerdown', () => {
+    bg.makeInteractive().on('pointerdown', () => {
       this.tweens.add({ targets: c, scale: 0.96, duration: 70, yoyo: true });
       onPick();
     });
@@ -785,6 +829,7 @@ export class BattleScene extends Phaser.Scene {
 
   private startWave(): void {
     if (this.phase !== 'camp') return;
+    music.play('wave');
     this.selected = null;
     this.phase = 'wave';
     this.campPanel.setVisible(false);
@@ -880,7 +925,7 @@ export class BattleScene extends Phaser.Scene {
 
   private chestDrop(at: Point, kind: ChestKind): void {
     const color = kind === 'gold' ? 0xffb627 : 0x9a6a3a;
-    const box = this.add.rectangle(at.x, at.y, 34, 26, color).setStrokeStyle(3, 0x2a1a10).setDepth(15);
+    const box = roundRect(this, at.x, at.y, 34, 26, color, 1, 6).setStroke(3, 0x2a1a10).setDepth(15);
     this.floatText(at.x, at.y - 40, kind === 'gold' ? 'Goldkiste!' : 'Kiste!', kind === 'gold' ? '#ffcf6e' : '#e8c49a');
     this.tweens.add({ targets: box, y: at.y - 30, duration: 250, yoyo: true, ease: 'Sine.out', onComplete: () => {
       this.tweens.add({ targets: box, x: 470 + this.run.items.length * 40, y: 92, scale: 0.6, duration: 600, ease: 'Sine.in', onComplete: () => box.destroy() });
@@ -959,7 +1004,7 @@ export class BattleScene extends Phaser.Scene {
     const ready = left === 0;
     this.specialBtn.setEnabled(ready);
     this.specialBtn.setLabel(ready ? `${this.hero.special.name}!` : `${this.hero.special.name} (${Math.ceil(left / 1000)})`);
-    this.specialFill.setSize(420 * (1 - Math.min(1, left / total)), 110);
+    this.specialFill.setBoxSize(420 * (1 - Math.min(1, left / total)), 110);
   }
 
   private finishWave(): void {
@@ -974,6 +1019,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private gameOver(won: boolean): void {
+    music.play('camp');
     this.phase = 'over';
     this.enemyViews.forEach((v) => v.view.destroy());
     this.enemyViews.clear();
@@ -1003,7 +1049,7 @@ export class BattleScene extends Phaser.Scene {
 
     this.hudLevel.setText(`Level ${run.level}`);
     const maxed = run.level >= MAX_LEVEL;
-    this.expFill.setSize(maxed ? 168 : 168 * Math.min(1, run.exp / run.expNeeded), 18);
+    this.expFill.setBoxSize(maxed ? 168 : 168 * Math.min(1, run.exp / run.expNeeded), 18);
     this.expText.setText(maxed ? 'max' : `EXP ${run.exp}/${run.expNeeded}`);
     const room = run.board.length < run.teamSize && run.bench.some((u) => u !== null);
     this.hudTeam.setText(`Team ${run.board.length}/${run.teamSize}`).setColor(room && this.phase === 'camp' ? '#ffcf6e' : '#ffffff');
@@ -1014,19 +1060,19 @@ export class BattleScene extends Phaser.Scene {
       const active = traitBonus(trait, counts) > 0;
       v.title.setText(`${active ? '★ ' : ''}${FAMILY_NAMES[trait.family]} ${counts[trait.family]}`).setColor(active ? '#ffcf6e' : '#ffffff');
       v.effect.setText(traitChipText(trait, counts)).setColor(active ? '#ffe7a8' : '#8e98c8');
-      v.bg.setFillStyle(active ? 0x4a4020 : 0x232a4a);
+      v.bg.setFill(active ? 0x4a4020 : 0x232a4a);
     });
 
     this.backpackViews.forEach((c, i) => {
       c.removeAll(true);
       const owned = run.items[i];
       if (!owned) {
-        c.add(this.add.rectangle(0, 0, 32, 32, 0x232a4a).setStrokeStyle(2, 0x3a4470));
+        c.add(roundRect(this, 0, 0, 32, 32, 0x232a4a, 1, 8).setStroke(2, 0x3a4470));
         return;
       }
-      const sq = this.add.rectangle(0, 0, 32, 32, RARITY_COLORS[owned.rarity]).setStrokeStyle(2, 0xffffff);
+      const sq = roundRect(this, 0, 0, 32, 32, RARITY_COLORS[owned.rarity], 1, 8).setStroke(2, 0xffffff);
       c.add([sq, text(this, 0, 0, itemById(owned.itemId).letter, 18, '#1d2440', true).setOrigin(0.5)]);
-      sq.setInteractive({ useHandCursor: true }).on('pointerdown', () => this.setHint(`${itemById(owned.itemId).name} (${RARITY_NAMES[owned.rarity]}): ${itemText(owned)}`));
+      sq.makeInteractive().on('pointerdown', () => this.setHint(`${itemById(owned.itemId).name} (${RARITY_NAMES[owned.rarity]}): ${itemText(owned)}`));
     });
   }
 
