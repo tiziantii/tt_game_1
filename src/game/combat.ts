@@ -28,7 +28,7 @@ export interface EnemyState {
 
 export type CombatEvent =
   | { kind: 'spawn'; enemy: EnemyState }
-  | { kind: 'shot'; from: Point; to: Point; slot: number | null }
+  | { kind: 'shot'; from: Point; to: Point; uid: number | null }
   | { kind: 'splash'; at: Point; radius: number }
   | { kind: 'popped'; enemy: EnemyState }
   | { kind: 'leaked'; enemy: EnemyState; revived: boolean }
@@ -41,7 +41,7 @@ export class Battle {
   heroPos: Point;
   specialReadyAt = 0;
   private queue: Spawn[];
-  private cooldowns: number[];
+  private cooldowns = new Map<number, number>();
   private heroCooldown = 0;
   private nextId = 1;
   private mods: Modifiers;
@@ -55,7 +55,6 @@ export class Battle {
     specialReadyAt = 0,
   ) {
     this.queue = waveSpawns(wave, run.roster);
-    this.cooldowns = run.slots.map(() => 0);
     this.mods = run.mods;
     this.aura = auraRadius(hero, this.mods);
     this.heroPos = { ...heroPos };
@@ -98,18 +97,18 @@ export class Battle {
 
     // Verbündete greifen an
     const counts = this.run.familyCounts();
-    this.run.slots.forEach((placed, i) => {
-      if (!placed) return;
+    for (const placed of this.run.board) {
       const ally = allyById(placed.allyId);
-      if (ally.damage <= 0) return;
-      this.cooldowns[i] -= dtMs;
-      if (this.cooldowns[i] > 0) return;
-      const pos = this.run.layout.slots[i];
+      if (ally.damage <= 0) continue;
+      const cd = (this.cooldowns.get(placed.uid) ?? 0) - dtMs;
+      this.cooldowns.set(placed.uid, cd);
+      if (cd > 0) continue;
+      const pos = { x: placed.x, y: placed.y };
       const stats = allyStats(ally, placed.level, counts, this.hero, this.inAura(pos), this.mods);
       const target = this.findTarget(pos, stats.range);
-      if (!target) return;
-      this.cooldowns[i] = stats.cooldownMs;
-      events.push({ kind: 'shot', from: pos, to: { x: target.x, y: target.y }, slot: i });
+      if (!target) continue;
+      this.cooldowns.set(placed.uid, stats.cooldownMs);
+      events.push({ kind: 'shot', from: pos, to: { x: target.x, y: target.y }, uid: placed.uid });
       const ab = ally.ability;
       if (ab.kind === 'splash') {
         events.push({ kind: 'splash', at: { x: target.x, y: target.y }, radius: ab.radius });
@@ -118,11 +117,11 @@ export class Battle {
         if (ab.kind === 'slow') {
           const alreadySlow = this.time < target.slowUntil;
           target.slowFactor = alreadySlow ? Math.min(target.slowFactor, ab.factor) : ab.factor;
-          target.slowUntil = Math.max(target.slowUntil, this.time + ab.seconds * 1000 * (placed.level === 2 ? 1.5 : 1));
+          target.slowUntil = Math.max(target.slowUntil, this.time + ab.seconds * 1000 * (1 + 0.5 * (placed.level - 1)));
         }
         this.hit(target, stats.damage, events);
       }
-    });
+    }
 
     // Held greift an
     this.heroCooldown -= dtMs;
@@ -130,7 +129,7 @@ export class Battle {
       const target = this.findTarget(this.heroPos, this.hero.attack.range);
       if (target) {
         this.heroCooldown = this.hero.attack.cooldownMs;
-        events.push({ kind: 'shot', from: { ...this.heroPos }, to: { x: target.x, y: target.y }, slot: null });
+        events.push({ kind: 'shot', from: { ...this.heroPos }, to: { x: target.x, y: target.y }, uid: null });
         this.hit(target, Math.round(this.hero.attack.damage * (1 + this.mods.damage)), events);
       }
     }

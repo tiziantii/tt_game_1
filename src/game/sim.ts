@@ -1,9 +1,9 @@
 import { allyById } from './allies';
 import { Battle } from './combat';
 import { heroById } from './heroes';
-import { FIRE, type Point } from './map';
+import { FIELD, FIRE, type Point } from './map';
 import { seededRng } from './rng';
-import { Run } from './run';
+import { EXP_BUY_COST, Run, type Unit } from './run';
 import { auraRadius } from './stats';
 import { TOTAL_WAVES } from './waves';
 
@@ -19,8 +19,8 @@ export interface SimResult {
   fire: number;
 }
 
-/** Wie viel Weg ein Feld mit dieser Reichweite abdeckt (mehr = besser). */
-function coverage(run: Run, slot: Point, range: number): number {
+/** Wie viel Weg ein Platz mit dieser Reichweite abdeckt (mehr = besser). */
+function coverage(run: Run, spot: Point, range: number): number {
   let n = 0;
   for (const path of run.layout.paths)
     for (let i = 1; i < path.length; i++) {
@@ -30,10 +30,49 @@ function coverage(run: Run, slot: Point, range: number): number {
       for (let k = 0; k < steps; k++) {
         const x = a.x + ((b.x - a.x) * k) / steps;
         const y = a.y + ((b.y - a.y) * k) / steps;
-        if (Math.hypot(x - slot.x, y - slot.y) <= range) n++;
+        if (Math.hypot(x - spot.x, y - spot.y) <= range) n++;
       }
     }
   return n;
+}
+
+/** Alle erlaubten Plätze für eine Einheit (grobes Raster über die Wiese). */
+function freeSpots(run: Run, uid: number): Point[] {
+  const spots: Point[] = [];
+  for (let y = FIELD.top + 30; y <= FIELD.bottom - 20; y += 40)
+    for (let x = FIELD.left + 20; x <= FIELD.right - 20; x += 40) {
+      const p = { x, y };
+      if (run.canPlaceAt(uid, p)) spots.push(p);
+    }
+  return spots;
+}
+
+/** Stellt Bank-Einheiten auf die Wiese, solange das Team Platz hat. */
+function fillBoard(run: Run, strategy: Strategy, rng: () => number): void {
+  for (;;) {
+    const benchUnits = run.bench.filter((u): u is Unit => u !== null).sort((a, b) => b.level - a.level);
+    if (benchUnits.length === 0) return;
+    const unit = benchUnits[0];
+    if (run.board.length >= run.teamSize) {
+      // Team voll: schwächste Einheit auf der Wiese gegen eine stärkere von der Bank tauschen
+      const weakest = [...run.board].sort((a, b) => a.level - b.level)[0];
+      if (strategy === 'clever' && weakest && unit.level > weakest.level) {
+        const benchIndex = run.bench.findIndex((u) => u?.uid === unit.uid);
+        run.toBench(weakest.uid, benchIndex);
+      }
+      return;
+    }
+    const spots = freeSpots(run, unit.uid);
+    if (spots.length === 0) return;
+    const range = allyById(unit.allyId).range || 150;
+    // Clever nimmt den besten Platz, Zufall irgendeinen Platz, der wenigstens etwas Weg erreicht
+    const useful = spots.filter((p) => coverage(run, p, range) > 0);
+    const choice = useful.length > 0 ? useful : spots;
+    const spot = strategy === 'clever'
+      ? choice.reduce((best, p) => (coverage(run, p, range) > coverage(run, best, range) ? p : best))
+      : choice[Math.floor(rng() * choice.length)];
+    if (run.place(unit.uid, spot) !== 'ok') return;
+  }
 }
 
 function shopPhase(run: Run, strategy: Strategy, rng: () => number): void {
@@ -43,40 +82,54 @@ function shopPhase(run: Run, strategy: Strategy, rng: () => number): void {
     const pick = strategy === 'clever' ? chest.choices[0] : chest.choices[Math.floor(rng() * chest.choices.length)];
     run.takeItem(pick, 0);
   }
-  for (let guard = 0; guard < 20; guard++) {
+  const owned = (id: string) => run.allUnits().filter((u) => u.allyId === id).length;
+  for (let guard = 0; guard < 30; guard++) {
+    // Clever: EXP kaufen, wenn das Team voll ist und noch Glut übrig ist
+    if (strategy === 'clever' && run.board.length >= run.teamSize && run.glut >= EXP_BUY_COST + 3 && run.canBuyExp()) {
+      run.buyExp();
+      fillBoard(run, strategy, rng);
+      continue;
+    }
+    if (strategy === 'zufall' && rng() < 0.15 && run.canBuyExp()) {
+      run.buyExp();
+      continue;
+    }
     const options = run.shop
       .map((id, i) => ({ id, i }))
       .filter((o): o is { id: string; i: number } => o.id !== null && run.canAfford(o.i));
     if (options.length === 0) {
       if (run.rerollCost() === 0 && run.reroll()) continue;
-      return;
+      break;
     }
     const pick = strategy === 'clever'
-      ? options.sort((a, b) => run.placedIds().filter((x) => x === b.id).length - run.placedIds().filter((x) => x === a.id).length)[0]
+      ? options.sort((a, b) => owned(b.id) - owned(a.id))[0]
       : options[Math.floor(rng() * options.length)];
-    if (run.wouldMerge(pick.i)) {
-      run.buy(pick.i, null);
+    const result = run.buy(pick.i);
+    if (!result.ok && result.reason === 'bank-voll') {
+      // Bank voll: eine Einheit verkaufen, die (noch) keinen Partner hat
+      const lonely = run.bench
+        .filter((u): u is Unit => u !== null && u.level === 1)
+        .sort((a, b) => owned(a.allyId) - owned(b.allyId));
+      const victim = strategy === 'clever' ? lonely[0] : lonely[Math.floor(rng() * lonely.length)];
+      if (!victim || owned(victim.allyId) >= owned(pick.id)) break;
+      run.sell(victim.uid);
       continue;
     }
-    const free = run.freeSlots();
-    if (free.length === 0) return;
-    const ally = allyById(pick.id);
-    const slot = strategy === 'clever'
-      ? free.sort((a, b) => coverage(run, run.layout.slots[b], ally.range || 150) - coverage(run, run.layout.slots[a], ally.range || 150))[0]
-      : free[Math.floor(rng() * free.length)];
-    if (!run.buy(pick.i, slot).ok) return;
+    if (!result.ok) break;
+    fillBoard(run, strategy, rng);
   }
+  fillBoard(run, strategy, rng);
 }
 
 /** Held dorthin stellen, wo seine Aura die meisten Verbündeten erreicht. */
 function heroSpot(run: Run, radius: number): Point {
   let best: Point = { x: FIRE.x, y: FIRE.y - 140 };
   let bestN = 0;
-  for (const c of run.layout.slots) {
-    const n = run.layout.slots.filter((s, i) => run.slots[i] && Math.hypot(s.x - c.x, s.y - c.y) <= radius).length;
+  for (const c of run.board) {
+    const n = run.board.filter((s) => Math.hypot(s.x - c.x, s.y - c.y) <= radius).length;
     if (n > bestN) {
       bestN = n;
-      best = c;
+      best = { x: c.x, y: c.y };
     }
   }
   return best;

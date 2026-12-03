@@ -13,31 +13,39 @@ import {
   type ChestKind,
   type OwnedItem,
 } from '../game/items';
-import { FIRE, type Point } from '../game/map';
-import { Run } from '../game/run';
-import { auraRadius, specialCooldown } from '../game/stats';
-import { TRAITS, nextTier, traitBonus } from '../game/traits';
+import { FIELD, FIRE, type Point } from '../game/map';
+import { BENCH_SIZE, EXP_BUY_AMOUNT, EXP_BUY_COST, MAX_LEVEL, Run, type Unit } from '../game/run';
+import { LEVEL_RANGE, auraRadius, specialCooldown, type UnitLevel } from '../game/stats';
+import { TRAITS, traitBonus, traitChipText, traitDescription } from '../game/traits';
 import { TOTAL_WAVES, isBossWave } from '../game/waves';
 import { BOSSES, ENEMIES } from '../game/enemies';
 import { FONT, button, flame, text, type Button } from './ui';
 
 // Die eigentliche Spielszene.
 // Zwei Phasen wechseln sich ab:
-//  - Lager: Verbündete aus dem Laden auf Felder ziehen (oder tippen), umstellen, verkaufen,
-//           Kisten öffnen, den Helden hinstellen.
+//  - Lager: Verbündete kaufen (sie landen auf der Bank), von der Bank frei auf die Wiese ziehen,
+//           umstellen, verkaufen, EXP kaufen, Kisten öffnen, den Helden hinstellen.
 //  - Welle: Gegner laufen zum Feuer, Verbündete greifen automatisch an,
 //           du bewegst den Helden (Aura!) und setzt seine Fähigkeit ein.
-// Grundregel für die Bedienung: Alles lässt sich abbrechen. Bezahlt wird erst,
-// wenn ein Verbündeter wirklich auf einem Feld steht.
+// Grundregel für die Bedienung: Alles lässt sich abbrechen, nichts kann einen festhalten.
 
-const FIELD_TOP = 120;
-const FIELD_BOTTOM = 1110;
-const SLOT_RADIUS = 38;
+const FIELD_TOP = FIELD.top; // darüber: Anzeige (Welle, Feuer, Level, Familien)
+const FIELD_BOTTOM = FIELD.bottom; // darunter: Bank und Laden
+const BENCH_Y = 1035;
+const BENCH_W = 104;
+const BENCH_H = 92;
+const benchX = (i: number) => 60 + i * 120;
+const SHOP_TOP = 1090;
 const DRAG_THRESHOLD = 14;
-const CARD_W = 166;
-const CARD_H = 150;
-const CARD_Y = 1195;
-const cardX = (i: number) => 100 + i * 180;
+const GHOST_LIFT = 30; // die gezogene Figur schwebt etwas über dem Finger, damit man sie sieht
+const CARD_W = 150;
+const CARD_H = 172;
+const CARD_Y = 1185;
+const cardX = (i: number) => 85 + i * 160;
+const SIDE_X = 600;
+const SIDE_W = 220;
+const UNIT_HIT = 40;
+const GREEN = 0x2f9e5a;
 
 interface EnemyView {
   view: Phaser.GameObjects.Container;
@@ -55,7 +63,7 @@ type Phase = 'camp' | 'wave' | 'chest' | 'over';
 
 type Drag =
   | { kind: 'card'; index: number; start: Point; moved: boolean }
-  | { kind: 'ally'; from: number; start: Point; moved: boolean }
+  | { kind: 'unit'; uid: number; start: Point; moved: boolean }
   | { kind: 'hero'; start: Point; moved: boolean };
 
 export class BattleScene extends Phaser.Scene {
@@ -69,20 +77,25 @@ export class BattleScene extends Phaser.Scene {
   private battle: Battle | null = null;
   private specialReadyAt = 0;
 
-  private slotViews: Phaser.GameObjects.Arc[] = [];
-  private allyViews: (AllyView | null)[] = [];
+  private allyViews = new Map<number, AllyView>();
+  private benchViews: Phaser.GameObjects.Container[] = [];
+  private benchSlots: Phaser.GameObjects.Rectangle[] = [];
   private enemyViews = new Map<number, EnemyView>();
 
   private drag: Drag | null = null;
   private ghost: Phaser.GameObjects.Container | null = null;
-  private selectedCard: number | null = null;
-  private selectedSlot: number | null = null;
+  private ghostRing: Phaser.GameObjects.Arc | null = null;
+  private selected: number | null = null; // uid der ausgewählten Einheit (Tippen statt Ziehen)
 
   private hudWave!: Phaser.GameObjects.Text;
   private hudFire!: Phaser.GameObjects.Text;
   private hudGlut!: Phaser.GameObjects.Text;
   private glutBox!: Phaser.GameObjects.Container;
-  private hudTraits!: Phaser.GameObjects.Text;
+  private hudLevel!: Phaser.GameObjects.Text;
+  private hudTeam!: Phaser.GameObjects.Text;
+  private expFill!: Phaser.GameObjects.Rectangle;
+  private expText!: Phaser.GameObjects.Text;
+  private traitViews: { title: Phaser.GameObjects.Text; effect: Phaser.GameObjects.Text; bg: Phaser.GameObjects.Rectangle }[] = [];
   private backpackViews: Phaser.GameObjects.Container[] = [];
   private hint!: Phaser.GameObjects.Text;
   private fireFlames: Phaser.GameObjects.Arc[] = [];
@@ -92,6 +105,9 @@ export class BattleScene extends Phaser.Scene {
   private sellText!: Phaser.GameObjects.Text;
   private cards: Phaser.GameObjects.Container[] = [];
   private rerollBtn!: Button;
+  private rerollPulse: Phaser.Tweens.Tween | null = null;
+  private freeBadge!: Phaser.GameObjects.Container;
+  private expBtn!: Button;
   private startBtn!: Button;
   private wavePanel!: Phaser.GameObjects.Container;
   private specialBtn!: Button;
@@ -108,23 +124,27 @@ export class BattleScene extends Phaser.Scene {
     this.phase = 'camp';
     this.battle = null;
     this.enemyViews = new Map();
-    this.slotViews = [];
-    this.allyViews = this.run.layout.slots.map(() => null);
+    this.allyViews = new Map();
+    this.benchViews = [];
+    this.benchSlots = [];
     this.cards = [];
+    this.traitViews = [];
     this.backpackViews = [];
     this.fireFlames = [];
     this.drag = null;
     this.ghost = null;
-    this.selectedCard = null;
-    this.selectedSlot = null;
+    this.ghostRing = null;
+    this.selected = null;
     this.specialReadyAt = 0;
     this.modal = null;
+    this.rerollPulse = null;
   }
 
   create(): void {
     this.drawMap();
     this.createHero();
     this.createHud();
+    this.createBench();
     this.createCampPanel();
     this.createWavePanel();
 
@@ -167,10 +187,6 @@ export class BattleScene extends Phaser.Scene {
       this.tweens.add({ targets: f, scaleY: 1.25, scaleX: 0.9, duration: 260 + i * 90, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
       this.fireFlames.push(f);
     });
-
-    this.run.layout.slots.forEach((slot) => {
-      this.slotViews.push(this.add.circle(slot.x, slot.y, SLOT_RADIUS, 0xffffff, 0.08).setStrokeStyle(3, 0xffffff, 0.35));
-    });
   }
 
   private createHero(): void {
@@ -185,62 +201,100 @@ export class BattleScene extends Phaser.Scene {
 
   private createHud(): void {
     this.add.rectangle(360, FIELD_TOP / 2, 720, FIELD_TOP, 0x151a30).setDepth(9);
+    // Zeile 1: Welle, Feuer, Glut
     this.hudWave = text(this, 20, 12, '', 30, '#ffffff', true).setDepth(10);
     this.hudFire = text(this, 250, 16, '', 26, '#ffb08a', true).setDepth(10);
-    this.hudTraits = text(this, 20, 64, '', 19, '#c9d2f5').setAlign('left').setDepth(10);
-
-    // Glut-Anzeige oben rechts, gut sichtbar, mit kleiner Flamme
     const bg = this.add.rectangle(0, 0, 170, 64, 0x3a2414).setStrokeStyle(4, 0xffa040);
     this.hudGlut = text(this, -15, 0, '0', 38, '#ffcf6e', true).setOrigin(0, 0.5);
     this.glutBox = this.add.container(625, 40, [bg, flame(this, -45, 0, 1.1), this.hudGlut]).setDepth(10);
 
-    // Rucksack: 6 Plätze für Gegenstände, rechts unter der Glut
+    // Zeile 2: Level, EXP-Balken, Teamgröße
+    this.hudLevel = text(this, 20, 62, '', 24, '#9dffb0', true).setDepth(10);
+    this.add.rectangle(130, 75, 170, 22, 0x232a4a).setOrigin(0, 0.5).setStrokeStyle(2, 0x9dffb0).setDepth(10);
+    this.expFill = this.add.rectangle(131, 75, 0, 18, GREEN).setOrigin(0, 0.5).setDepth(10);
+    this.expText = text(this, 215, 75, '', 16, '#ffffff', true).setOrigin(0.5).setDepth(11);
+    this.hudTeam = text(this, 312, 62, '', 24, '#ffffff', true).setDepth(10);
+
+    // Rucksack: 6 Plätze für Gegenstände, rechts
     for (let i = 0; i < BACKPACK_SIZE; i++) {
-      const c = this.add.container(470 + i * 40, 98).setDepth(10);
-      this.backpackViews.push(c);
+      this.backpackViews.push(this.add.container(470 + i * 40, 92).setDepth(10));
     }
+
+    // Zeile 3: Familien und was sie bewirken (antippen = Erklärung)
+    TRAITS.forEach((trait, i) => {
+      const x = 12 + i * 236;
+      const chip = this.add.rectangle(x, 129, 228, 38, 0x232a4a).setOrigin(0, 0.5).setStrokeStyle(2, FAMILY_COLORS[trait.family]).setDepth(10);
+      const title = text(this, x + 8, 112, '', 15, '#ffffff', true).setDepth(11);
+      const effect = text(this, x + 8, 129, '', 14, '#c9d2f5').setDepth(11);
+      chip.setInteractive({ useHandCursor: true }).on('pointerdown', () => this.setHint(`${FAMILY_NAMES[trait.family]}: ${traitDescription(trait)}.\nZählt nur Verbündete auf der Wiese.`));
+      this.traitViews.push({ title, effect, bg: chip });
+    });
 
     this.hint = text(this, 360, FIELD_BOTTOM - 36, '', 26, '#fff6d5', true).setOrigin(0.5).setDepth(12).setWordWrapWidth(660);
     this.hint.setShadow(0, 2, '#000000', 4, false, true);
   }
 
+  private createBench(): void {
+    this.add.rectangle(360, (FIELD_BOTTOM + SHOP_TOP) / 2, 720, SHOP_TOP - FIELD_BOTTOM, 0x232a3f).setDepth(1);
+    for (let i = 0; i < BENCH_SIZE; i++) {
+      this.benchSlots.push(this.add.rectangle(benchX(i), BENCH_Y, BENCH_W, BENCH_H, 0x2c3560, 0.6).setStrokeStyle(3, 0x4a5590).setDepth(1));
+    }
+    for (let i = 0; i < BENCH_SIZE; i++) text(this, benchX(i), BENCH_Y, 'Bank', 16, '#4a5590', true).setOrigin(0.5).setDepth(1);
+  }
+
   private createCampPanel(): void {
     this.campPanel = this.add.container(0, 0).setDepth(8);
-    this.campPanel.add(this.add.rectangle(360, (FIELD_BOTTOM + 1280) / 2, 720, 1280 - FIELD_BOTTOM, 0x151a30));
-    this.rerollBtn = button(this, 632, 1160, 150, 80, '', 0x5b6aa8, () => this.onReroll(), 22);
-    this.startBtn = button(this, 632, 1240, 150, 64, 'Los!', 0xe0763a, () => this.startWave(), 30);
-    this.campPanel.add([this.rerollBtn.container, this.startBtn.container]);
+    this.campPanel.add(this.add.rectangle(360, (SHOP_TOP + 1280) / 2, 720, 1280 - SHOP_TOP, 0x151a30));
+    this.rerollBtn = button(this, SIDE_X, 1126, SIDE_W, 62, '', 0x5b6aa8, () => this.onReroll(), 22);
+    this.expBtn = button(this, SIDE_X, 1190, SIDE_W, 58, `EXP +${EXP_BUY_AMOUNT}  (${EXP_BUY_COST} Glut)`, GREEN, () => this.onBuyExp(), 21);
+    this.startBtn = button(this, SIDE_X, 1250, SIDE_W, 52, 'Los!', 0xe0763a, () => this.startWave(), 28);
+    // Gut sichtbares „GRATIS“-Schild am Würfel-Knopf
+    const badgeBg = this.add.rectangle(0, 0, 92, 30, 0xffcf6e).setStrokeStyle(3, 0xffffff);
+    const badgeText = text(this, 0, 0, 'GRATIS', 18, '#1d2440', true).setOrigin(0.5);
+    this.freeBadge = this.add.container(SIDE_X + 70, 1094, [badgeBg, badgeText]).setAngle(8);
+    this.campPanel.add([this.rerollBtn.container, this.expBtn.container, this.startBtn.container, this.freeBadge]);
 
-    // Verkaufen-Feld erscheint, wenn man einen Verbündeten zieht
-    const zoneBg = this.add.rectangle(360, (FIELD_BOTTOM + 1280) / 2, 720, 1280 - FIELD_BOTTOM, 0x5a2a2a, 0.95).setStrokeStyle(4, 0xff8a8a);
-    this.sellText = text(this, 360, (FIELD_BOTTOM + 1280) / 2, '', 30, '#ffffff', true).setOrigin(0.5);
+    // Verkaufen-Feld erscheint über dem Laden, wenn man eine Einheit zieht
+    const zoneBg = this.add.rectangle(360, (SHOP_TOP + 1280) / 2, 720, 1280 - SHOP_TOP, 0x5a2a2a, 0.95).setStrokeStyle(4, 0xff8a8a);
+    this.sellText = text(this, 360, (SHOP_TOP + 1280) / 2, '', 30, '#ffffff', true).setOrigin(0.5);
     this.sellZone = this.add.container(0, 0, [zoneBg, this.sellText]).setDepth(20).setVisible(false);
   }
 
   private createWavePanel(): void {
     this.wavePanel = this.add.container(0, 0).setDepth(8);
-    this.wavePanel.add(this.add.rectangle(360, (FIELD_BOTTOM + 1280) / 2, 720, 1280 - FIELD_BOTTOM, 0x151a30));
-    this.specialFill = this.add.rectangle(360 - 210, 1195, 420, 110, 0xffffff, 0.25).setOrigin(0, 0.5);
-    this.specialBtn = button(this, 360, 1195, 420, 110, this.hero.special.name, this.hero.color, () => this.useSpecial(), 36);
+    this.wavePanel.add(this.add.rectangle(360, (SHOP_TOP + 1280) / 2, 720, 1280 - SHOP_TOP, 0x151a30));
+    this.specialFill = this.add.rectangle(360 - 210, 1185, 420, 110, 0xffffff, 0.25).setOrigin(0, 0.5);
+    this.specialBtn = button(this, 360, 1185, 420, 110, this.hero.special.name, this.hero.color, () => this.useSpecial(), 36);
     this.wavePanel.add([this.specialBtn.container, this.specialFill]);
   }
 
-  // ---------- Eingabe (Tippen und Ziehen) ----------
+  // ---------- Wo ist was? ----------
 
   private inField(p: Point): boolean {
     return p.y > FIELD_TOP && p.y < FIELD_BOTTOM;
   }
 
-  private slotAt(p: Point): number | null {
+  private inShop(p: Point): boolean {
+    return p.y >= SHOP_TOP;
+  }
+
+  private benchAt(p: Point): number | null {
+    for (let i = 0; i < BENCH_SIZE; i++) {
+      if (Math.abs(p.x - benchX(i)) <= BENCH_W / 2 + 6 && Math.abs(p.y - BENCH_Y) <= BENCH_H / 2 + 6) return i;
+    }
+    return null;
+  }
+
+  private boardUnitAt(p: Point): number | null {
     let best: number | null = null;
-    let bestD = SLOT_RADIUS + 18;
-    this.run.layout.slots.forEach((s, i) => {
-      const d = Math.hypot(s.x - p.x, s.y - p.y);
+    let bestD = UNIT_HIT;
+    for (const u of this.run.board) {
+      const d = Math.hypot(u.x - p.x, u.y - p.y);
       if (d < bestD) {
         bestD = d;
-        best = i;
+        best = u.uid;
       }
-    });
+    }
     return best;
   }
 
@@ -250,6 +304,15 @@ export class BattleScene extends Phaser.Scene {
     }
     return null;
   }
+
+  /** Darf Einheit `uid` (oder eine neue Karte, uid = -1) hier auf der Wiese stehen? */
+  private placeCheck(uid: number, p: Point): 'ok' | 'team-voll' | 'kein-platz' {
+    if (!this.inField(p) || !this.run.canPlaceAt(uid, p)) return 'kein-platz';
+    if (!this.run.isOnBoard(uid) && this.run.board.length >= this.run.teamSize) return 'team-voll';
+    return 'ok';
+  }
+
+  // ---------- Eingabe (Tippen und Ziehen) ----------
 
   private onDown(p: Phaser.Input.Pointer): void {
     const pt = { x: p.worldX, y: p.worldY };
@@ -264,17 +327,25 @@ export class BattleScene extends Phaser.Scene {
       this.drag = { kind: 'card', index: card, start: pt, moved: false };
       return;
     }
-    if (!this.inField(pt)) return;
-    const slot = this.slotAt(pt);
-    if (slot !== null && this.run.slots[slot]) {
-      this.drag = { kind: 'ally', from: slot, start: pt, moved: false };
+    const bench = this.benchAt(pt);
+    if (bench !== null && this.run.bench[bench]) {
+      this.drag = { kind: 'unit', uid: this.run.bench[bench]!.uid, start: pt, moved: false };
+      return;
+    }
+    if (!this.inField(pt)) {
+      this.drag = null;
+      return;
+    }
+    const unit = this.boardUnitAt(pt);
+    if (unit !== null) {
+      this.drag = { kind: 'unit', uid: unit, start: pt, moved: false };
       return;
     }
     if (Math.hypot(pt.x - this.heroView.x, pt.y - this.heroView.y) < 50) {
       this.drag = { kind: 'hero', start: pt, moved: false };
       return;
     }
-    // Tippen auf ein freies Feld oder ins Leere wird beim Loslassen ausgewertet.
+    // Tippen auf freie Wiese wird beim Loslassen ausgewertet.
     this.drag = null;
   }
 
@@ -296,11 +367,18 @@ export class BattleScene extends Phaser.Scene {
         this.heroView.setPosition(pt.x, pt.y);
         this.heroTarget.set(pt.x, pt.y);
       }
-    } else if (this.ghost) {
-      this.ghost.setPosition(pt.x, pt.y - 30); // etwas über dem Finger, damit man es sieht
+      return;
     }
-    if (d.kind === 'ally') this.sellZone.setAlpha(pt.y > FIELD_BOTTOM ? 1 : 0.8);
-    this.refreshSlots(this.slotAt({ x: pt.x, y: pt.y - 30 }));
+    if (!this.ghost) return;
+    const drop = { x: pt.x, y: pt.y - GHOST_LIFT };
+    this.ghost.setPosition(drop.x, drop.y);
+    // Grün = hier kann er stehen, Rot = hier nicht
+    const uid = d.kind === 'unit' ? d.uid : -1;
+    const check = this.inField(pt) ? this.placeCheck(uid, drop) : null;
+    this.ghostRing?.setVisible(check !== null);
+    if (check !== null) this.ghostRing?.setStrokeStyle(4, check === 'ok' ? 0x9dffb0 : 0xff6a6a, 0.9).setFillStyle(check === 'ok' ? 0x9dffb0 : 0xff6a6a, 0.12);
+    if (d.kind === 'unit') this.sellZone.setAlpha(this.inShop(pt) ? 1 : 0.8);
+    this.highlightBench(this.benchAt(pt));
   }
 
   private onUp(p: Phaser.Input.Pointer): void {
@@ -310,58 +388,110 @@ export class BattleScene extends Phaser.Scene {
     this.drag = null;
     this.ghost?.destroy();
     this.ghost = null;
+    this.ghostRing = null;
     this.sellZone.setVisible(false);
+    this.highlightBench(null);
 
     if (d?.moved) {
-      const target = this.slotAt({ x: pt.x, y: pt.y - 30 });
-      if (d.kind === 'card') {
-        if (this.run.wouldMerge(d.index) && (target !== null || this.inField(pt))) this.buyCard(d.index, target);
-        else if (target !== null) this.buyCard(d.index, target);
-        else this.setHint('Abgebrochen. Es wurde nichts bezahlt.');
-      } else if (d.kind === 'ally') {
-        if (pt.y > FIELD_BOTTOM) this.sellAlly(d.from);
-        else if (target !== null && target !== d.from) this.moveAlly(d.from, target);
-        else this.setHint('');
-      }
-      this.selectedCard = null;
-      this.selectedSlot = null;
+      const drop = { x: pt.x, y: pt.y - GHOST_LIFT };
+      if (d.kind === 'card') this.dropCard(d.index, pt, drop);
+      else if (d.kind === 'unit') this.dropUnit(d.uid, pt, drop);
+      this.selected = null;
       this.refreshAll();
       return;
     }
 
     // Kein Ziehen, sondern Tippen
     if (d?.kind === 'card') return this.tapCard(d.index);
-    if (d?.kind === 'ally') return this.tapSlot(d.from);
+    if (d?.kind === 'unit') return this.tapUnit(d.uid);
     if (d?.kind === 'hero') return;
-    if (!this.inField(pt)) return;
-    const slot = this.slotAt(pt);
-    if (slot !== null) return this.tapSlot(slot);
-    // Tippen ins Leere: Auswahl aufheben, sonst Held dorthin schicken
-    if (this.selectedCard !== null || this.selectedSlot !== null) {
-      this.selectedCard = null;
-      this.selectedSlot = null;
-      this.setHint('Abgebrochen.');
+    const bench = this.benchAt(pt);
+    if (bench !== null && this.selected !== null) {
+      this.run.toBench(this.selected, bench);
+      this.selected = null;
+      this.setHint('');
       this.refreshAll();
-    } else {
-      this.heroTarget.set(pt.x, pt.y);
+      return;
     }
+    if (!this.inField(pt)) return;
+    if (this.selected !== null) {
+      // Ausgewählte Einheit an diese Stelle stellen
+      const uid = this.selected;
+      const check = this.placeCheck(uid, pt);
+      if (check === 'ok') {
+        this.run.place(uid, pt);
+        this.selected = null;
+        this.setHint('');
+      } else {
+        this.setHint(this.placeHint(check));
+      }
+      this.refreshAll();
+      return;
+    }
+    this.heroTarget.set(pt.x, pt.y);
+  }
+
+  private placeHint(check: 'team-voll' | 'kein-platz'): string {
+    return check === 'team-voll'
+      ? `Team voll (${this.run.board.length}/${this.run.teamSize}). Steig ein Level auf oder tausche mit einer Einheit auf der Wiese.`
+      : 'Hier ist kein Platz: nicht auf den Weg, nicht ins Feuer, nicht zu dicht an andere.';
   }
 
   private startDrag(d: Drag): void {
-    this.selectedCard = null;
-    this.selectedSlot = null;
+    this.selected = null;
     if (d.kind === 'card') {
       const ally = allyById(this.run.shop[d.index]!);
-      this.ghost = this.allyToken(ally.id, 1).setDepth(30).setAlpha(0.9);
-      this.setHint(this.run.wouldMerge(d.index) ? 'Loslassen zum Verschmelzen!' : 'Auf ein Feld ziehen. Woanders loslassen = abbrechen.');
-    } else if (d.kind === 'ally') {
-      const placed = this.run.slots[d.from]!;
-      this.ghost = this.allyToken(placed.allyId, placed.level).setDepth(30).setAlpha(0.9);
-      this.allyViews[d.from]?.view.setAlpha(0.3);
-      this.sellText.setText(`Hier loslassen = verkaufen (+${this.run.sellValue(d.from)} Glut)`);
+      this.makeGhost(ally.id, 1);
+      this.setHint(this.run.wouldMerge(d.index) ? 'Loslassen zum Verschmelzen!' : 'Auf die Wiese oder die Bank ziehen. Sonstwo loslassen = abbrechen.');
+    } else if (d.kind === 'unit') {
+      const unit = this.run.findUnit(d.uid)!;
+      this.makeGhost(unit.allyId, unit.level);
+      this.allyViews.get(d.uid)?.view.setAlpha(0.3);
+      const bi = this.run.bench.findIndex((u) => u?.uid === d.uid);
+      if (bi >= 0) this.benchViews[bi]?.setAlpha(0.3);
+      this.sellText.setText(`Hier loslassen = verkaufen (+${this.run.sellValue(d.uid)} Glut)`);
       this.sellZone.setVisible(true).setAlpha(0.8);
-      this.setHint('Auf ein anderes Feld ziehen (tauscht, wenn besetzt)');
+      this.setHint('Auf die Wiese stellen, auf die Bank legen oder unten verkaufen.');
     }
+  }
+
+  private makeGhost(allyId: string, level: UnitLevel): void {
+    const ally = allyById(allyId);
+    const range = Math.max(40, ally.range * LEVEL_RANGE[level - 1]);
+    this.ghostRing = this.add.circle(0, 0, range, 0x9dffb0, 0.12).setStrokeStyle(4, 0x9dffb0, 0.9).setVisible(false);
+    this.ghost = this.add.container(0, -1000, [this.ghostRing, this.allyToken(allyId, level)]).setDepth(30).setAlpha(0.9);
+  }
+
+  private dropCard(index: number, pt: Point, drop: Point): void {
+    if (this.run.wouldMerge(index) && (this.inField(pt) || this.benchAt(pt) !== null)) return this.buyCard(index, null);
+    if (this.benchAt(pt) !== null) return this.buyCard(index, null);
+    if (this.inField(pt)) {
+      const check = this.placeCheck(-1, drop);
+      if (check === 'kein-platz') return this.setHint(`${this.placeHint(check)} Es wurde nichts bezahlt.`);
+      return this.buyCard(index, check === 'ok' ? drop : null, check === 'team-voll');
+    }
+    this.setHint('Abgebrochen. Es wurde nichts bezahlt.');
+  }
+
+  private dropUnit(uid: number, pt: Point, drop: Point): void {
+    if (this.inShop(pt)) return this.sellUnit(uid);
+    const bench = this.benchAt(pt);
+    if (bench !== null) {
+      this.run.toBench(uid, bench);
+      this.setHint('');
+      return;
+    }
+    if (this.inField(pt)) {
+      const check = this.placeCheck(uid, drop);
+      if (check === 'ok') {
+        this.run.place(uid, drop);
+        this.setHint('');
+      } else {
+        this.setHint(this.placeHint(check));
+      }
+      return;
+    }
+    this.setHint('');
   }
 
   private tapCard(index: number): void {
@@ -369,78 +499,77 @@ export class BattleScene extends Phaser.Scene {
       this.setHint('Nicht genug Glut!');
       return;
     }
-    if (this.run.wouldMerge(index)) {
-      this.buyCard(index, null);
-      return;
-    }
-    this.selectedSlot = null;
-    if (this.selectedCard === index) {
-      this.selectedCard = null;
-      this.setHint('Abgebrochen.');
-    } else {
-      this.selectedCard = index;
-      this.setHint('Tippe auf ein freies Feld. Nochmal auf die Karte tippen = abbrechen.');
-    }
-    this.refreshAll();
+    this.selected = null;
+    this.buyCard(index, null);
   }
 
-  private tapSlot(i: number): void {
-    if (this.selectedCard !== null) {
-      if (this.run.slots[i]) {
-        this.setHint('Dieses Feld ist besetzt. Wähle ein freies Feld.');
-        return;
-      }
-      this.buyCard(this.selectedCard, i);
-      this.selectedCard = null;
-    } else if (this.selectedSlot !== null) {
-      if (this.selectedSlot !== i) this.moveAlly(this.selectedSlot, i);
-      else this.setHint('');
-      this.selectedSlot = null;
-    } else if (this.run.slots[i]) {
-      this.selectedSlot = i;
-      const placed = this.run.slots[i]!;
-      const ally = allyById(placed.allyId);
-      this.setHint(`${ally.name} (Stufe ${placed.level}): ${ally.text}\nTippe ein anderes Feld zum Umstellen oder ziehe nach unten zum Verkaufen.`);
-    }
-    this.refreshAll();
-  }
-
-  private buyCard(index: number, slot: number | null): void {
-    const result = this.run.buy(index, slot);
-    if (!result.ok) {
-      this.setHint(result.reason === 'zu-teuer' ? 'Nicht genug Glut!' : 'Dieses Feld ist besetzt.');
-      return;
-    }
-    this.allyViews.forEach((_, i) => this.renderAlly(i));
-    const v = this.allyViews[result.slot]?.view;
-    if (v) this.tweens.add({ targets: v, scale: { from: result.merged ? 1.8 : 1.3, to: 1 }, duration: 400, ease: 'Back.out' });
-    this.setHint(result.merged ? 'Verschmolzen: Stufe 2!' : '');
-    this.refreshAll();
-  }
-
-  private moveAlly(from: number, to: number): void {
-    if (this.run.move(from, to)) {
-      this.renderAlly(from);
-      this.renderAlly(to);
+  private tapUnit(uid: number): void {
+    if (this.selected === uid) {
+      this.selected = null;
       this.setHint('');
+    } else {
+      this.selected = uid;
+      const unit = this.run.findUnit(uid)!;
+      const ally = allyById(unit.allyId);
+      const where = this.run.isOnBoard(uid) ? 'Tippe auf die Wiese zum Umstellen oder auf einen Bankplatz.' : 'Tippe auf die Wiese, um ihn aufzustellen.';
+      this.setHint(`${ally.name} ${'★'.repeat(unit.level)}: ${ally.text}\n${where}`);
     }
+    this.refreshAll();
   }
 
-  private sellAlly(slot: number): void {
-    const value = this.run.sell(slot);
-    this.renderAlly(slot);
-    this.setHint(`Verkauft: +${value} Glut`);
+  /** Kaufen. Mit `spot` wird direkt auf die Wiese gestellt, sonst landet er auf der Bank. */
+  private buyCard(index: number, spot: Point | null, teamFull = false): void {
+    const result = this.run.buy(index);
+    if (!result.ok) {
+      this.setHint(result.reason === 'zu-teuer' ? 'Nicht genug Glut!' : 'Die Bank ist voll! Verkaufe etwas oder stelle Einheiten auf die Wiese.');
+      return;
+    }
+    let msg = '';
+    if (result.merged) {
+      msg = `${'★'.repeat(result.merged)} Verschmolzen: ${allyById(this.run.findUnit(result.uid)!.allyId).name} ist jetzt Stufe ${result.merged}!`;
+    } else if (spot) {
+      this.run.place(result.uid, spot);
+    } else if (teamFull) {
+      msg = `Team voll (${this.run.board.length}/${this.run.teamSize}), er wartet auf der Bank. Mehr Platz gibt es mit dem nächsten Level.`;
+    }
     this.refreshAll();
+    const v = this.allyViews.get(result.uid)?.view ?? this.benchViews[this.run.bench.findIndex((u) => u?.uid === result.uid)];
+    if (v) this.tweens.add({ targets: v, scale: { from: result.merged ? 1.8 : 1.3, to: 1 }, duration: 400, ease: 'Back.out' });
+    if (result.merged) this.sparks(v?.x ?? 360, v?.y ?? BENCH_Y, 10);
+    this.setHint(msg);
+  }
+
+  private sellUnit(uid: number): void {
+    const value = this.run.sell(uid);
+    this.setHint(`Verkauft: +${value} Glut`);
   }
 
   private onReroll(): void {
     if (this.phase !== 'camp') return;
     if (this.run.reroll()) {
-      this.selectedCard = null;
       this.refreshAll();
     } else {
       this.setHint('Nicht genug Glut zum Neu-Würfeln.');
     }
+  }
+
+  private onBuyExp(): void {
+    if (this.phase !== 'camp') return;
+    if (this.run.level >= MAX_LEVEL) return this.setHint('Höchstes Level erreicht!');
+    const ups = this.run.buyExp();
+    if (ups < 0) return this.setHint('Nicht genug Glut für EXP.');
+    this.refreshAll();
+    if (ups > 0) {
+      this.setHint('');
+      this.levelUpToast();
+    }
+  }
+
+  private levelUpToast(): void {
+    const t = text(this, 360, 520, `Level ${this.run.level}!\nTeam: ${this.run.teamSize} Verbündete`, 48, '#9dffb0', true).setOrigin(0.5).setDepth(35);
+    t.setShadow(0, 3, '#000000', 6, false, true);
+    this.tweens.add({ targets: t, scale: { from: 0.4, to: 1 }, duration: 350, ease: 'Back.out' });
+    this.tweens.add({ targets: t, alpha: 0, y: 460, delay: 1300, duration: 500, onComplete: () => t.destroy() });
   }
 
   // ---------- Lager-Phase ----------
@@ -452,7 +581,7 @@ export class BattleScene extends Phaser.Scene {
     this.refreshAll();
     if (this.run.wave === 0) {
       const names = this.run.pool.map((id) => allyById(id).name).join(', ');
-      this.setHint(`Ziehe Verbündete aus dem Laden auf die Felder!\nHeute im Lager: ${names}`);
+      this.setHint(`Tippe eine Karte = kaufen (kommt auf die Bank).\nZiehe ihn von der Bank auf die Wiese. 3 gleiche = Stufe 2!\nHeute im Lager: ${names}`);
     }
     if (this.run.chests.length > 0) this.showChest();
   }
@@ -460,7 +589,7 @@ export class BattleScene extends Phaser.Scene {
   private refreshAll(): void {
     this.refreshShop();
     this.refreshHud();
-    this.refreshSlots(null);
+    this.refreshUnits();
   }
 
   private refreshShop(): void {
@@ -474,58 +603,72 @@ export class BattleScene extends Phaser.Scene {
       } else {
         const ally = allyById(allyId);
         const affordable = this.run.canAfford(i);
-        const selected = this.selectedCard === i;
         const merge = this.run.wouldMerge(i);
-        card.add(this.add.rectangle(0, 0, CARD_W, CARD_H, selected ? 0x3d4a85 : 0x2c3560).setStrokeStyle(selected ? 6 : 4, selected ? 0xffcf6e : FAMILY_COLORS[ally.family]));
-        card.add(this.allyToken(allyId, 1).setPosition(0, -40).setScale(0.8));
-        card.add(text(this, 0, -2, ally.name, 20, '#ffffff', true).setOrigin(0.5));
-        card.add(text(this, 0, 22, merge ? '★ verschmilzt!' : FAMILY_NAMES[ally.family], 17, merge ? '#ffcf6e' : '#c9d2f5', merge).setOrigin(0.5));
-        card.add(flame(this, -28, 52, 0.55));
-        card.add(text(this, -14, 52, `${ally.cost}`, 24, affordable ? '#ffcf6e' : '#a05a5a', true).setOrigin(0, 0.5));
+        const owned = this.run.allUnits().filter((u) => u.allyId === allyId && u.level === 1).length;
+        card.add(this.add.rectangle(0, 0, CARD_W, CARD_H, merge ? 0x4a4020 : 0x2c3560).setStrokeStyle(merge ? 6 : 4, merge ? 0xffcf6e : FAMILY_COLORS[ally.family]));
+        card.add(this.allyToken(allyId, 1, false).setPosition(0, -46).setScale(0.8));
+        card.add(text(this, 0, -6, ally.name, 18, '#ffffff', true).setOrigin(0.5).setWordWrapWidth(CARD_W - 8));
+        const sub = merge ? '★★ verschmilzt!' : owned > 0 ? `${FAMILY_NAMES[ally.family]} · ${owned}/3` : FAMILY_NAMES[ally.family];
+        card.add(text(this, 0, 20, sub, 16, merge ? '#ffcf6e' : '#c9d2f5', merge).setOrigin(0.5));
+        card.add(flame(this, -26, 58, 0.55));
+        card.add(text(this, -12, 58, `${ally.cost}`, 24, affordable ? '#ffcf6e' : '#a05a5a', true).setOrigin(0, 0.5));
         card.setAlpha(affordable ? 1 : 0.55);
       }
       this.campPanel.add(card);
       this.cards.push(card);
     });
+
     const cost = this.run.rerollCost();
-    this.rerollBtn.setLabel(cost === 0 ? 'Neu würfeln\ngratis' : `Neu würfeln\n${cost} Glut`);
+    const free = cost === 0;
+    this.rerollBtn.setLabel(free ? 'Neu würfeln' : `Neu würfeln · ${cost} Glut`);
+    this.rerollBtn.label.setFontSize(free ? 24 : 20);
+    this.rerollBtn.bg.setFillStyle(free ? GREEN : 0x5b6aa8);
     this.rerollBtn.setEnabled(this.run.glut >= cost);
+    this.freeBadge.setVisible(free);
+    if (free && !this.rerollPulse) {
+      this.rerollPulse = this.tweens.add({ targets: this.freeBadge, scale: 1.15, duration: 500, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
+    } else if (!free && this.rerollPulse) {
+      this.rerollPulse.stop();
+      this.rerollPulse = null;
+    }
+    const maxed = this.run.level >= MAX_LEVEL;
+    this.expBtn.setLabel(maxed ? 'Höchstes Level' : `EXP +${EXP_BUY_AMOUNT}  (${EXP_BUY_COST} Glut)`);
+    this.expBtn.setEnabled(this.run.canBuyExp());
   }
 
-  /** Leuchtende Felder zeigen, wo man gerade etwas hinstellen kann. */
-  private refreshSlots(hover: number | null): void {
-    const placingCard = this.selectedCard !== null || this.drag?.kind === 'card';
-    const movingAlly = this.selectedSlot !== null || (this.drag?.kind === 'ally' && this.drag.moved);
-    this.slotViews.forEach((circle, i) => {
-      const free = this.run.slots[i] === null;
-      const target = this.phase === 'camp' && ((placingCard && free) || (movingAlly && i !== this.selectedSlot));
-      const selected = this.selectedSlot === i;
-      const isHover = hover === i && target;
-      const color = selected ? 0xffcf6e : isHover ? 0xffffff : target ? 0x9dffb0 : 0xffffff;
-      circle.setStrokeStyle(target || selected ? 5 : 3, color, target || selected ? 1 : 0.35);
-      circle.setFillStyle(target ? 0x9dffb0 : 0xffffff, isHover ? 0.45 : target ? 0.2 : 0.08);
+  /** Zeichnet alle Einheiten neu: auf der Wiese und auf der Bank. */
+  private refreshUnits(): void {
+    this.allyViews.forEach((v) => v.view.destroy());
+    this.allyViews.clear();
+    for (const u of this.run.board) {
+      const buffRing = this.add.circle(0, 0, 38, 0xffffff, 0).setStrokeStyle(5, this.hero.color, 0.9).setVisible(false);
+      const parts: Phaser.GameObjects.GameObject[] = [buffRing, this.allyToken(u.allyId, u.level)];
+      if (this.selected === u.uid) parts.unshift(this.add.circle(0, 0, 44, 0xffcf6e, 0.25).setStrokeStyle(4, 0xffcf6e));
+      const view = this.add.container(u.x, u.y, parts).setDepth(3);
+      this.allyViews.set(u.uid, { view, buffRing });
+    }
+    this.benchViews.forEach((v) => v?.destroy());
+    this.benchViews = this.run.bench.map((u: Unit | null, i) => {
+      const c = this.add.container(benchX(i), BENCH_Y + 6).setDepth(3);
+      if (!u) return c;
+      if (this.selected === u.uid) c.add(this.add.rectangle(0, -6, BENCH_W, BENCH_H, 0xffcf6e, 0.25).setStrokeStyle(4, 0xffcf6e));
+      c.add(this.allyToken(u.allyId, u.level).setScale(0.85));
+      return c;
     });
+    this.benchViews.forEach((v) => v.setAlpha(this.phase === 'wave' ? 0.5 : 1));
   }
 
-  private allyToken(allyId: string, level: 1 | 2): Phaser.GameObjects.Container {
+  private highlightBench(index: number | null): void {
+    this.benchSlots.forEach((s, i) => s.setStrokeStyle(index === i ? 5 : 3, index === i ? 0x9dffb0 : 0x4a5590));
+  }
+
+  private allyToken(allyId: string, level: UnitLevel, stars = true): Phaser.GameObjects.Container {
     const ally = allyById(allyId);
-    const body = this.add.circle(0, 0, level === 2 ? 34 : 30, FAMILY_COLORS[ally.family]).setStrokeStyle(4, 0xffffff);
+    const body = this.add.circle(0, 0, 28 + level * 2, FAMILY_COLORS[ally.family]).setStrokeStyle(level === 3 ? 5 : 4, level === 3 ? 0xffcf6e : 0xffffff);
     const letter = text(this, 0, 0, ally.letter, 28, '#ffffff', true).setOrigin(0.5);
     const parts: Phaser.GameObjects.GameObject[] = [body, letter];
-    if (level === 2) parts.push(text(this, 0, -46, '★★', 24, '#ffcf6e', true).setOrigin(0.5));
+    if (stars) parts.push(text(this, 0, -46, '★'.repeat(level), 20, level === 1 ? '#c9d2f5' : '#ffcf6e', true).setOrigin(0.5).setShadow(0, 1, '#000000', 3, false, true));
     return this.add.container(0, 0, parts);
-  }
-
-  private renderAlly(i: number): void {
-    this.allyViews[i]?.view.destroy();
-    this.allyViews[i] = null;
-    const placed = this.run.slots[i];
-    if (!placed) return;
-    const slot = this.run.layout.slots[i];
-    const buffRing = this.add.circle(0, 0, 38, 0xffffff, 0).setStrokeStyle(5, this.hero.color, 0.9).setVisible(false);
-    const token = this.allyToken(placed.allyId, placed.level);
-    const view = this.add.container(slot.x, slot.y, [buffRing, token]).setDepth(3);
-    this.allyViews[i] = { view, buffRing };
   }
 
   // ---------- Kisten ----------
@@ -618,14 +761,13 @@ export class BattleScene extends Phaser.Scene {
 
   private startWave(): void {
     if (this.phase !== 'camp') return;
-    this.selectedCard = null;
-    this.selectedSlot = null;
+    this.selected = null;
     this.phase = 'wave';
     this.campPanel.setVisible(false);
     this.wavePanel.setVisible(true);
     const wave = this.run.wave + 1;
     this.battle = new Battle(this.run, this.hero, wave, { x: this.heroView.x, y: this.heroView.y });
-    this.refreshSlots(null);
+    this.refreshUnits();
     this.refreshHud();
     if (isBossWave(wave)) {
       const boss = ENEMIES[BOSSES[Math.min(BOSSES.length - 1, wave / 5 - 1)]];
@@ -666,10 +808,8 @@ export class BattleScene extends Phaser.Scene {
     }
     this.auraRing.setPosition(this.heroView.x, this.heroView.y);
     const radius = auraRadius(this.hero, this.run.mods);
-    this.allyViews.forEach((a, i) => {
-      if (!a) return;
-      const s = this.run.layout.slots[i];
-      a.buffRing.setVisible(Math.hypot(s.x - this.heroView.x, s.y - this.heroView.y) <= radius);
+    this.allyViews.forEach((a) => {
+      a.buffRing.setVisible(Math.hypot(a.view.x - this.heroView.x, a.view.y - this.heroView.y) <= radius);
     });
   }
 
@@ -680,11 +820,11 @@ export class BattleScene extends Phaser.Scene {
           this.createEnemyView(ev.enemy);
           break;
         case 'shot': {
-          const placed = ev.slot === null ? null : this.run.slots[ev.slot];
-          const color = placed ? FAMILY_COLORS[allyById(placed.allyId).family] : this.hero.color;
+          const unit = ev.uid === null ? null : this.run.board.find((u) => u.uid === ev.uid);
+          const color = unit ? FAMILY_COLORS[allyById(unit.allyId).family] : this.hero.color;
           const dot = this.add.circle(ev.from.x, ev.from.y, 7, color).setStrokeStyle(2, 0xffffff).setDepth(6);
           this.tweens.add({ targets: dot, x: ev.to.x, y: ev.to.y, duration: 110, onComplete: () => dot.destroy() });
-          const ally = ev.slot === null ? null : this.allyViews[ev.slot];
+          const ally = ev.uid === null ? null : this.allyViews.get(ev.uid);
           if (ally) this.tweens.add({ targets: ally.view, scale: 1.12, duration: 70, yoyo: true });
           break;
         }
@@ -719,7 +859,7 @@ export class BattleScene extends Phaser.Scene {
     const box = this.add.rectangle(at.x, at.y, 34, 26, color).setStrokeStyle(3, 0x2a1a10).setDepth(15);
     this.floatText(at.x, at.y - 40, kind === 'gold' ? 'Goldkiste!' : 'Kiste!', kind === 'gold' ? '#ffcf6e' : '#e8c49a');
     this.tweens.add({ targets: box, y: at.y - 30, duration: 250, yoyo: true, ease: 'Sine.out', onComplete: () => {
-      this.tweens.add({ targets: box, x: 470 + this.run.items.length * 40, y: 98, scale: 0.6, duration: 600, ease: 'Sine.in', onComplete: () => box.destroy() });
+      this.tweens.add({ targets: box, x: 470 + this.run.items.length * 40, y: 92, scale: 0.6, duration: 600, ease: 'Sine.in', onComplete: () => box.destroy() });
     } });
   }
 
@@ -786,12 +926,13 @@ export class BattleScene extends Phaser.Scene {
 
   private finishWave(): void {
     this.battle = null;
-    const { reward, healed, income } = this.run.endWave();
+    const { reward, healed, income, levelUps } = this.run.endWave();
     if (this.run.won) return this.gameOver(true);
     let msg = `Welle geschafft! +${reward + income} Glut`;
     if (healed > 0) msg += ` · Feuer +${healed}`;
     this.enterCamp();
     this.setHint(msg);
+    if (levelUps > 0) this.levelUpToast();
   }
 
   private gameOver(won: boolean): void {
@@ -812,26 +953,35 @@ export class BattleScene extends Phaser.Scene {
   // ---------- Anzeige ----------
 
   private refreshHud(): void {
-    const waveNo = this.phase === 'wave' ? this.run.wave + 1 : this.run.wave;
+    const run = this.run;
+    const waveNo = this.phase === 'wave' ? run.wave + 1 : run.wave;
     this.hudWave.setText(`Welle ${waveNo}/${TOTAL_WAVES}`);
-    this.hudFire.setText(`Feuer ${this.run.fire}/${this.run.fireMax}`);
-    const glut = `${this.run.glut}`;
+    this.hudFire.setText(`Feuer ${run.fire}/${run.fireMax}`);
+    const glut = `${run.glut}`;
     if (this.hudGlut.text !== glut) {
       this.hudGlut.setText(glut);
       this.tweens.add({ targets: this.glutBox, scale: 1.12, duration: 90, yoyo: true });
     }
-    const counts = this.run.familyCounts();
-    this.hudTraits.setText(
-      TRAITS.map((t) => {
-        const active = traitBonus(t, counts) > 0;
-        const next = nextTier(t, counts);
-        const goal = next ? next.count : t.tiers[t.tiers.length - 1].count;
-        return `${active ? '★' : '·'} ${FAMILY_NAMES[t.family]} ${counts[t.family]}/${goal}`;
-      }).join('   '),
-    );
+
+    this.hudLevel.setText(`Level ${run.level}`);
+    const maxed = run.level >= MAX_LEVEL;
+    this.expFill.setSize(maxed ? 168 : 168 * Math.min(1, run.exp / run.expNeeded), 18);
+    this.expText.setText(maxed ? 'max' : `EXP ${run.exp}/${run.expNeeded}`);
+    const room = run.board.length < run.teamSize && run.bench.some((u) => u !== null);
+    this.hudTeam.setText(`Team ${run.board.length}/${run.teamSize}`).setColor(room && this.phase === 'camp' ? '#ffcf6e' : '#ffffff');
+
+    const counts = run.familyCounts();
+    TRAITS.forEach((trait, i) => {
+      const v = this.traitViews[i];
+      const active = traitBonus(trait, counts) > 0;
+      v.title.setText(`${active ? '★ ' : ''}${FAMILY_NAMES[trait.family]} ${counts[trait.family]}`).setColor(active ? '#ffcf6e' : '#ffffff');
+      v.effect.setText(traitChipText(trait, counts)).setColor(active ? '#ffe7a8' : '#8e98c8');
+      v.bg.setFillStyle(active ? 0x4a4020 : 0x232a4a);
+    });
+
     this.backpackViews.forEach((c, i) => {
       c.removeAll(true);
-      const owned = this.run.items[i];
+      const owned = run.items[i];
       if (!owned) {
         c.add(this.add.rectangle(0, 0, 32, 32, 0x232a4a).setStrokeStyle(2, 0x3a4470));
         return;
