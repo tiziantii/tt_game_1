@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import { HEROES } from '../game/heroes';
+import { heroSprite, pixelSprite, preloadSprites } from './sprites';
 import { button, text } from './ui';
 
 // Startbildschirm: Held auswählen. Neue Helden aus heroes.ts erscheinen hier automatisch.
@@ -7,6 +8,10 @@ import { button, text } from './ui';
 export class MenuScene extends Phaser.Scene {
   constructor() {
     super('Menu');
+  }
+
+  preload(): void {
+    preloadSprites(this);
   }
 
   create(): void {
@@ -27,7 +32,8 @@ export class MenuScene extends Phaser.Scene {
       const y = 330 + cardH / 2 + i * (cardH + 30);
       const card = this.add.rectangle(width / 2, y, 640, cardH, 0x2c3560).setStrokeStyle(4, hero.color);
       this.add.circle(130, y - 70, 46, hero.color).setStrokeStyle(5, 0xffffff);
-      text(this, 130, y - 70, hero.name[0], 44, '#1d2440', true).setOrigin(0.5);
+      // Pixel-Figur des Helden; ohne Bild bleibt der Anfangsbuchstabe.
+      if (!pixelSprite(this, heroSprite(hero.id), 130, y - 70, 5, 44)) text(this, 130, y - 70, hero.name[0], 44, '#1d2440', true).setOrigin(0.5);
       text(this, 200, y - 105, hero.name, 36, '#ffffff', true);
       text(this, 200, y - 60, hero.title, 24, '#c9d2f5');
       const info = text(

@@ -20,6 +20,7 @@ import { TRAITS, traitBonus, traitChipText, traitDescription } from '../game/tra
 import { TOTAL_WAVES, isBossWave } from '../game/waves';
 import { BOSSES, ENEMIES } from '../game/enemies';
 import { FONT, button, flame, text, type Button } from './ui';
+import { FIRE_SPRITE, allySprite, enemyScale, enemySprite, heroSprite, pixelSprite, preloadSprites } from './sprites';
 
 // Die eigentliche Spielszene.
 // Zwei Phasen wechseln sich ab:
@@ -98,7 +99,7 @@ export class BattleScene extends Phaser.Scene {
   private traitViews: { title: Phaser.GameObjects.Text; effect: Phaser.GameObjects.Text; bg: Phaser.GameObjects.Rectangle }[] = [];
   private backpackViews: Phaser.GameObjects.Container[] = [];
   private hint!: Phaser.GameObjects.Text;
-  private fireFlames: Phaser.GameObjects.Arc[] = [];
+  private fireFlames: (Phaser.GameObjects.Arc | Phaser.GameObjects.Image)[] = [];
 
   private campPanel!: Phaser.GameObjects.Container;
   private sellZone!: Phaser.GameObjects.Container;
@@ -138,6 +139,10 @@ export class BattleScene extends Phaser.Scene {
     this.specialReadyAt = 0;
     this.modal = null;
     this.rerollPulse = null;
+  }
+
+  preload(): void {
+    preloadSprites(this);
   }
 
   create(): void {
@@ -180,6 +185,14 @@ export class BattleScene extends Phaser.Scene {
     }
 
     this.add.circle(FIRE.x, FIRE.y, 70, 0xffa040, 0.12);
+    // Pixel-Lagerfeuer (Bild). Fehlt das Bild, wird das alte Feuer aus Kreisen gezeichnet.
+    const fireImg = pixelSprite(this, FIRE_SPRITE, FIRE.x, FIRE.y, 6, 48);
+    if (fireImg) {
+      this.add.circle(FIRE.x, FIRE.y, 120, 0xffa040, 0.06);
+      this.tweens.add({ targets: fireImg, scaleY: 6.5, scaleX: 5.8, duration: 320, yoyo: true, repeat: -1, ease: 'Stepped', easeParams: [3] });
+      this.fireFlames.push(fireImg);
+      return;
+    }
     this.add.rectangle(FIRE.x, FIRE.y + 22, 90, 18, 0x5a3a22).setAngle(18);
     this.add.rectangle(FIRE.x, FIRE.y + 22, 90, 18, 0x6b4428).setAngle(-18);
     [0xe8553d, 0xf59a2c, 0xffd35a].forEach((c, i) => {
@@ -192,9 +205,13 @@ export class BattleScene extends Phaser.Scene {
   private createHero(): void {
     const start = { x: FIRE.x, y: FIRE.y - 140 };
     this.auraRing = this.add.circle(start.x, start.y, this.hero.aura.radius, this.hero.color, 0.08).setStrokeStyle(3, this.hero.color, 0.6);
-    const body = this.add.circle(0, 0, 30, this.hero.color).setStrokeStyle(5, 0xffffff);
-    const letter = text(this, 0, 0, this.hero.name[0], 30, '#1d2440', true).setOrigin(0.5);
-    this.heroView = this.add.container(start.x, start.y, [body, letter]).setDepth(5);
+    // Pixel-Figur des Helden; darunter ein Sockel in der Heldenfarbe.
+    const base = this.add.ellipse(0, 26, 56, 18, this.hero.color, 0.9).setStrokeStyle(3, 0xffffff);
+    const sprite = pixelSprite(this, heroSprite(this.hero.id), 0, 0, 4, 32);
+    const parts: Phaser.GameObjects.GameObject[] = sprite
+      ? [base, sprite]
+      : [this.add.circle(0, 0, 30, this.hero.color).setStrokeStyle(5, 0xffffff), text(this, 0, 0, this.hero.name[0], 30, '#1d2440', true).setOrigin(0.5)];
+    this.heroView = this.add.container(start.x, start.y, parts).setDepth(5);
     this.heroTarget.set(start.x, start.y);
     this.tweens.add({ targets: this.auraRing, alpha: 0.6, duration: 900, yoyo: true, repeat: -1 });
   }
@@ -664,9 +681,16 @@ export class BattleScene extends Phaser.Scene {
 
   private allyToken(allyId: string, level: UnitLevel, stars = true): Phaser.GameObjects.Container {
     const ally = allyById(allyId);
-    const body = this.add.circle(0, 0, 28 + level * 2, FAMILY_COLORS[ally.family]).setStrokeStyle(level === 3 ? 5 : 4, level === 3 ? 0xffcf6e : 0xffffff);
-    const letter = text(this, 0, 0, ally.letter, 28, '#ffffff', true).setOrigin(0.5);
-    const parts: Phaser.GameObjects.GameObject[] = [body, letter];
+    const parts: Phaser.GameObjects.GameObject[] = [];
+    const sprite = pixelSprite(this, allySprite(ally.id), 0, 0, 4, 32);
+    if (sprite) {
+      // Sockel in Familienfarbe (Menschen blau, Tiere orange, Gebäude grau), Stufe 3 mit Goldrand.
+      const base = this.add.ellipse(0, 26, 54 + level * 4, 18, FAMILY_COLORS[ally.family]).setStrokeStyle(level === 3 ? 5 : 3, level === 3 ? 0xffcf6e : 0xffffff);
+      parts.push(base, sprite);
+    } else {
+      const body = this.add.circle(0, 0, 28 + level * 2, FAMILY_COLORS[ally.family]).setStrokeStyle(level === 3 ? 5 : 4, level === 3 ? 0xffcf6e : 0xffffff);
+      parts.push(body, text(this, 0, 0, ally.letter, 28, '#ffffff', true).setOrigin(0.5));
+    }
     if (stars) parts.push(text(this, 0, -46, '★'.repeat(level), 20, level === 1 ? '#c9d2f5' : '#ffcf6e', true).setOrigin(0.5).setShadow(0, 1, '#000000', 3, false, true));
     return this.add.container(0, 0, parts);
   }
@@ -865,17 +889,31 @@ export class BattleScene extends Phaser.Scene {
 
   private createEnemyView(e: EnemyState): void {
     const size = e.type.size;
-    const body = this.add.circle(0, 0, size, e.type.color).setStrokeStyle(3, 0x15102a);
-    const eyeL = this.add.circle(-size * 0.35, -size * 0.15, size * 0.22, 0xfff27a);
-    const eyeR = this.add.circle(size * 0.35, -size * 0.15, size * 0.22, 0xfff27a);
-    const barBg = this.add.rectangle(0, -size - 10, size * 2, 6, 0x000000, 0.5);
-    const hpBar = this.add.rectangle(-size, -size - 10, size * 2, 6, e.type.boss ? 0xffb627 : 0x8cff8c).setOrigin(0, 0.5);
-    const zzz = text(this, size, -size - 20, 'Zzz', 20, '#bfe3ff', true).setVisible(false);
-    const parts: Phaser.GameObjects.GameObject[] = [body, eyeL, eyeR, barBg, hpBar, zzz];
-    if (e.type.boss) parts.push(text(this, 0, -size - 34, e.type.name, 20, '#ffcf6e', true).setOrigin(0.5));
-    if (e.type.armor > 0) parts.push(this.add.circle(0, 0, size + 4, 0xffffff, 0).setStrokeStyle(3, 0xc0c8d8, 0.8));
+    const key = enemySprite(e.type.id);
+    let body: Phaser.GameObjects.Arc | Phaser.GameObjects.Image;
+    let top = size; // Abstand von der Mitte bis zur Oberkante der Figur
+    const parts: Phaser.GameObjects.GameObject[] = [];
+    if (this.textures.exists(key)) {
+      // Pixel-Figur: ganzzahlig vergrößert, damit alle Pixel gleich groß bleiben.
+      const px = this.textures.get(key).getSourceImage().width;
+      const scale = enemyScale(size, px);
+      const half = (px * scale) / 2;
+      parts.push(this.add.ellipse(0, half - 4, half * 1.4, half * 0.35, 0x0b0e1c, 0.35));
+      body = this.add.image(0, half, key).setOrigin(0.5, 1).setScale(scale);
+      top = Math.max(size, half - scale * 2);
+      parts.push(body);
+    } else {
+      body = this.add.circle(0, 0, size, e.type.color).setStrokeStyle(3, 0x15102a);
+      parts.push(body, this.add.circle(-size * 0.35, -size * 0.15, size * 0.22, 0xfff27a), this.add.circle(size * 0.35, -size * 0.15, size * 0.22, 0xfff27a));
+    }
+    const barBg = this.add.rectangle(0, -top - 10, size * 2, 6, 0x000000, 0.5);
+    const hpBar = this.add.rectangle(-size, -top - 10, size * 2, 6, e.type.boss ? 0xffb627 : 0x8cff8c).setOrigin(0, 0.5);
+    const zzz = text(this, size, -top - 20, 'Zzz', 20, '#bfe3ff', true).setVisible(false);
+    parts.push(barBg, hpBar, zzz);
+    if (e.type.boss) parts.push(text(this, 0, -top - 34, e.type.name, 20, '#ffcf6e', true).setOrigin(0.5));
+    if (e.type.armor > 0) parts.push(this.add.circle(0, 0, top + 4, 0xffffff, 0).setStrokeStyle(3, 0xc0c8d8, 0.8));
     const view = this.add.container(e.x, e.y, parts).setDepth(e.type.boss ? 5 : 4);
-    this.tweens.add({ targets: body, scaleY: 0.88, duration: 300, yoyo: true, repeat: -1 });
+    this.tweens.add({ targets: body, scaleY: body.scaleY * 0.9, scaleX: body.scaleX * 1.06, duration: 300, yoyo: true, repeat: -1 });
     this.enemyViews.set(e.id, { view, hpBar, zzz, size });
   }
 
