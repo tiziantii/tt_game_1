@@ -2,8 +2,8 @@ import { shuffle, type Rng } from './rng';
 
 // Die Karte: zwei Wege, auf denen die Gegner zum Lagerfeuer laufen,
 // und Felder, auf die man Verbündete stellen kann.
-// Jede Runde ist anders: Die Karte wird zufällig gespiegelt, und die Felder
-// werden neu verteilt. Spielfeld ist 720 × 1280 (Hochformat).
+// Jede Runde wird eine neue Karte erzeugt: Wege mit zufälligen Kurven,
+// dazu passend verteilte Felder. Spielfeld ist 720 × 1280 (Hochformat).
 
 export interface Point {
   x: number;
@@ -21,31 +21,57 @@ export const SLOT_COUNT = 12;
 export const SLOT_MIN_PATH_DIST = 62; // so weit weg vom Weg muss ein Feld sein
 export const SLOT_MAX_PATH_DIST = 200; // aber auch nicht zu weit weg, sonst nutzlos
 export const SLOT_MIN_GAP = 92; // Mindestabstand zwischen zwei Feldern
-
-/** Wege-Vorlagen. Jede kann zusätzlich gespiegelt werden. */
-export const PATH_TEMPLATES: readonly (readonly (readonly Point[])[])[] = [
-  [
-    [{ x: -30, y: 250 }, { x: 200, y: 250 }, { x: 200, y: 560 }, { x: 90, y: 560 }, { x: 90, y: 790 }, { x: 290, y: 920 }, FIRE],
-    [{ x: 750, y: 370 }, { x: 520, y: 370 }, { x: 520, y: 670 }, { x: 630, y: 670 }, { x: 630, y: 850 }, { x: 430, y: 930 }, FIRE],
-  ],
-  [
-    [{ x: 150, y: 110 }, { x: 150, y: 420 }, { x: 330, y: 420 }, { x: 330, y: 640 }, { x: 120, y: 640 }, { x: 120, y: 860 }, { x: 290, y: 940 }, FIRE],
-    [{ x: 600, y: 110 }, { x: 600, y: 300 }, { x: 470, y: 300 }, { x: 470, y: 520 }, { x: 610, y: 520 }, { x: 610, y: 820 }, { x: 430, y: 940 }, FIRE],
-  ],
-  [
-    [{ x: -30, y: 200 }, { x: 560, y: 200 }, { x: 560, y: 420 }, { x: 160, y: 420 }, { x: 160, y: 700 }, { x: 300, y: 900 }, FIRE],
-    [{ x: 750, y: 560 }, { x: 420, y: 560 }, { x: 420, y: 760 }, { x: 620, y: 760 }, { x: 620, y: 920 }, { x: 440, y: 980 }, FIRE],
-  ],
-];
+export const PATH_MIN_LENGTH = 1100; // Wege dürfen nicht zu kurz sein
 
 const FIELD = { left: 60, right: 660, top: 170, bottom: 1080 };
 
-export function generateLayout(rng: Rng): Layout {
-  const template = PATH_TEMPLATES[Math.floor(rng() * PATH_TEMPLATES.length)];
-  const mirror = rng() < 0.5;
-  const paths = template.map((path) => path.map((p) => (mirror ? { x: WIDTH - p.x, y: p.y } : { ...p })));
+const between = (rng: Rng, a: number, b: number) => a + rng() * (b - a);
+const snap = (v: number) => Math.round(v / 10) * 10;
 
-  // Mögliche Felder auf einem Raster, dann zufällig auswählen.
+/**
+ * Erzeugt einen Weg für eine Spielfeldhälfte (0 = links, 1 = rechts).
+ * Der Weg schlängelt sich von oben bzw. vom Rand nach unten zum Feuer:
+ * immer abwechselnd ein Stück waagerecht und ein Stück nach unten.
+ */
+function makePath(side: 0 | 1, rng: Rng): Point[] {
+  const minX = side === 0 ? 70 : 420;
+  const maxX = side === 0 ? 300 : 650;
+  const pts: Point[] = [];
+  let x: number;
+  let y: number;
+  let horizontal: boolean;
+  if (rng() < 0.5) {
+    // Start oben
+    x = snap(between(rng, minX, maxX));
+    y = 100;
+    horizontal = false;
+  } else {
+    // Start am Rand
+    x = side === 0 ? -30 : WIDTH + 30;
+    y = snap(between(rng, 200, 480));
+    horizontal = true;
+  }
+  pts.push({ x, y });
+  const endY = snap(between(rng, 760, 860));
+  for (let guard = 0; guard < 12 && y < endY - 100; guard++) {
+    if (horizontal) {
+      let nx = x;
+      for (let k = 0; k < 10 && Math.abs(nx - x) < 110; k++) nx = snap(between(rng, minX, maxX));
+      x = nx;
+    } else {
+      y = Math.min(endY, snap(y + between(rng, 130, 260)));
+    }
+    pts.push({ x, y });
+    horizontal = !horizontal;
+  }
+  pts.push({ x: pts[pts.length - 1].x, y: endY });
+  pts.push({ x: side === 0 ? 290 : 430, y: 930 });
+  pts.push({ ...FIRE });
+  // doppelte Punkte entfernen
+  return pts.filter((p, i) => i === 0 || p.x !== pts[i - 1].x || p.y !== pts[i - 1].y);
+}
+
+function makeSlots(paths: Point[][], rng: Rng): Point[] {
   const candidates: Point[] = [];
   for (let y = FIELD.top; y <= FIELD.bottom; y += 30) {
     for (let x = FIELD.left; x <= FIELD.right; x += 30) {
@@ -61,8 +87,24 @@ export function generateLayout(rng: Rng): Layout {
     if (slots.every((s) => Math.hypot(s.x - c.x, s.y - c.y) >= SLOT_MIN_GAP)) slots.push(c);
     if (slots.length === SLOT_COUNT) break;
   }
-  slots.sort((a, b) => a.y - b.y || a.x - b.x);
-  return { paths, slots };
+  return slots.sort((a, b) => a.y - b.y || a.x - b.x);
+}
+
+/** Neue zufällige Karte. Versucht es so lange, bis alles passt. */
+export function generateLayout(rng: Rng): Layout {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const paths = [makePath(0, rng), makePath(1, rng)];
+    if (paths.some((p) => pathLength(p) < PATH_MIN_LENGTH)) continue;
+    const slots = makeSlots(paths, rng);
+    if (slots.length < SLOT_COUNT) continue;
+    return { paths, slots };
+  }
+  // Sicherheitsnetz: feste Karte
+  const paths = [
+    [{ x: -30, y: 250 }, { x: 200, y: 250 }, { x: 200, y: 560 }, { x: 90, y: 560 }, { x: 90, y: 790 }, { x: 290, y: 930 }, { ...FIRE }],
+    [{ x: 750, y: 370 }, { x: 520, y: 370 }, { x: 520, y: 670 }, { x: 630, y: 670 }, { x: 630, y: 850 }, { x: 430, y: 930 }, { ...FIRE }],
+  ];
+  return { paths, slots: makeSlots(paths, rng) };
 }
 
 export function pathLength(path: readonly Point[]): number {

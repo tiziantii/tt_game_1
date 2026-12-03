@@ -1,9 +1,10 @@
 import type { AllyType } from './allies';
 import type { Hero } from './heroes';
+import { emptyModifiers, type Modifiers } from './items';
 import { TRAITS, traitBonus, type FamilyCounts } from './traits';
 
 // Rechnet aus, wie stark ein Verbündeter gerade ist:
-// Grundwerte × Stufe × Familien-Bonus × Helden-Aura (wenn der Held nah genug ist).
+// Grundwerte × Stufe × Familien-Bonus × Gegenstände × Helden-Aura (wenn der Held nah genug ist).
 
 export const LEVEL2_DAMAGE = 1.8;
 export const LEVEL2_RANGE = 1.1;
@@ -20,10 +21,11 @@ export function allyStats(
   counts: FamilyCounts,
   hero: Hero,
   inAura: boolean,
+  mods: Modifiers = emptyModifiers(),
 ): AllyStats {
-  let damageMul = level === 2 ? LEVEL2_DAMAGE : 1;
-  let rangeMul = level === 2 ? LEVEL2_RANGE : 1;
-  let speedBonus = 0;
+  let damageMul = (level === 2 ? LEVEL2_DAMAGE : 1) * (1 + mods.damage + mods.familyDamage[ally.family]);
+  let rangeMul = (level === 2 ? LEVEL2_RANGE : 1) * (1 + mods.range);
+  let speedBonus = mods.speed;
 
   for (const trait of TRAITS) {
     const bonus = traitBonus(trait, counts);
@@ -48,4 +50,12 @@ export function allyStats(
     range: Math.round(ally.range * rangeMul),
     cooldownMs: Math.round(ally.cooldownMs / (1 + speedBonus)),
   };
+}
+
+export function auraRadius(hero: Hero, mods: Modifiers): number {
+  return Math.round(hero.aura.radius * (1 + mods.auraRadius));
+}
+
+export function specialCooldown(hero: Hero, mods: Modifiers): number {
+  return Math.round(hero.special.cooldownMs * Math.max(0.4, 1 - mods.specialCooldown));
 }

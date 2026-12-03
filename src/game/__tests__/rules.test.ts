@@ -6,7 +6,9 @@ import { seededRng } from '../rng';
 import { Run, START_GLUT } from '../run';
 import { allyStats } from '../stats';
 import { TRAITS, countFamilies, nextTier, traitBonus } from '../traits';
-import { TOTAL_WAVES, waveSpawns, waveTotalHp } from '../waves';
+import { TOTAL_WAVES, isBossWave, waveSpawns, waveTotalHp } from '../waves';
+import { ENEMIES } from '../enemies';
+import { BACKPACK_SIZE, chestChoices, type OwnedItem } from '../items';
 
 const testLayout: Layout = generateLayout(seededRng(1));
 
@@ -59,20 +61,19 @@ describe('Laden und Aufstellung', () => {
   it('kauft und stellt einen Verbündeten auf', () => {
     const run = new Run('ritterin', fixedRng([0]), { layout: testLayout, pool: ['bogen'] });
     expect(run.shop).toEqual(['bogen', 'bogen', 'bogen']);
-    const result = run.buy(0);
-    expect(result).toEqual({ ok: true, merged: false, needsSlot: true, allyId: 'bogen' });
-    expect(run.place('bogen', 3)).toBe(true);
+    const result = run.buy(0, 3);
+    expect(result).toEqual({ ok: true, merged: false, slot: 3 });
+    expect(run.slots[3]).toEqual({ allyId: 'bogen', level: 1 });
     expect(run.glut).toBe(START_GLUT - 3);
   });
 
   it('verschmilzt drei gleiche zu Stufe 2', () => {
     const run = new Run('ritterin', fixedRng([0]), { layout: testLayout, pool: ['bogen'] });
     run.glut = 20;
-    run.buy(0);
-    run.place('bogen', 0);
-    run.buy(1);
-    run.place('bogen', 1);
-    const result = run.buy(2);
+    run.buy(0, 0);
+    run.buy(1, 1);
+    expect(run.wouldMerge(2)).toBe(true);
+    const result = run.buy(2, null);
     expect(result).toEqual({ ok: true, merged: true, slot: 0 });
     expect(run.slots[0]).toEqual({ allyId: 'bogen', level: 2 });
     expect(run.slots[1]).toBeNull();
@@ -81,7 +82,7 @@ describe('Laden und Aufstellung', () => {
   it('verweigert den Kauf ohne genug Glut', () => {
     const run = new Run('ritterin', fixedRng([0]), { layout: testLayout, pool: ['bogen'] });
     run.glut = 1;
-    expect(run.buy(0)).toEqual({ ok: false, reason: 'zu-teuer' });
+    expect(run.buy(0, 0)).toEqual({ ok: false, reason: 'zu-teuer' });
   });
 
   it('erstes Neu-Würfeln pro Pause ist gratis', () => {
@@ -137,9 +138,12 @@ describe('Karte und Wellen', () => {
     expect(ALLIES.length).toBeGreaterThan(POOL_SIZE);
   });
 
-  it('Wellen werden schwerer, in der letzten kommt der Riese', () => {
-    for (let w = 2; w <= TOTAL_WAVES; w++) expect(waveTotalHp(w)).toBeGreaterThan(waveTotalHp(w - 1));
-    expect(waveSpawns(TOTAL_WAVES).some((s) => s.enemy === 'riese')).toBe(true);
+  it('20 Wellen, Bosse in Welle 5, 10, 15 und 20', () => {
+    const roster = ['kobold', 'flitzer', 'kaefer'] as const;
+    for (let w = 2; w <= TOTAL_WAVES; w++) if (!isBossWave(w - 1)) expect(waveTotalHp(w, [...roster])).toBeGreaterThan(waveTotalHp(w - 1, [...roster]));
+    for (const w of [5, 10, 15, 20]) expect(waveSpawns(w, [...roster]).some((s) => ENEMIES[s.enemy].boss)).toBe(true);
+    for (const w of [4, 9, 14]) expect(waveSpawns(w, [...roster]).some((s) => ENEMIES[s.enemy].boss)).toBe(false);
+    expect(waveSpawns(TOTAL_WAVES, [...roster]).some((s) => s.enemy === 'riese')).toBe(true);
   });
 
   it('alle Helden haben Aura und Spezialfähigkeit', () => {
@@ -148,5 +152,74 @@ describe('Karte und Wellen', () => {
       expect(h.aura.radius).toBeGreaterThan(0);
       expect(h.special.cooldownMs).toBeGreaterThan(0);
     }
+  });
+});
+
+describe('Mehr Laden-Komfort', () => {
+  it('bezahlt erst, wenn ein Feld gewählt ist (abbrechen kostet nichts)', () => {
+    const run = new Run('ritterin', fixedRng([0]), { layout: testLayout, pool: ['bogen'] });
+    run.slots[2] = { allyId: 'speer', level: 1 };
+    expect(run.buy(0, 2)).toEqual({ ok: false, reason: 'feld-belegt' });
+    expect(run.glut).toBe(START_GLUT);
+  });
+
+  it('tauscht beim Umstellen auf ein belegtes Feld', () => {
+    const run = new Run('ritterin', fixedRng([0]), { layout: testLayout, pool: ['bogen'] });
+    run.slots[0] = { allyId: 'speer', level: 1 };
+    run.slots[1] = { allyId: 'wolf', level: 1 };
+    run.move(0, 1);
+    expect(run.slots[0]?.allyId).toBe('wolf');
+    expect(run.slots[1]?.allyId).toBe('speer');
+  });
+
+  it('verkaufen gibt Glut zurück', () => {
+    const run = new Run('ritterin', fixedRng([0]), { layout: testLayout, pool: ['bogen'] });
+    run.slots[0] = { allyId: 'speer', level: 1 };
+    expect(run.sell(0)).toBe(2);
+    expect(run.slots[0]).toBeNull();
+    expect(run.glut).toBe(START_GLUT + 2);
+  });
+});
+
+describe('Kisten und Gegenstände', () => {
+  it('Goldkiste enthält immer legendäre Gegenstände, 3 zur Wahl', () => {
+    for (let seed = 0; seed < 20; seed++) {
+      const choices = chestChoices('gold', 10, seededRng(seed));
+      expect(choices).toHaveLength(3);
+      expect(new Set(choices.map((c) => c.itemId)).size).toBe(3);
+      for (const c of choices) expect(c.rarity).toBe('legendaer');
+    }
+  });
+
+  it('frühe Holzkisten sind nie episch oder legendär', () => {
+    for (let seed = 0; seed < 200; seed++) expect(['gewoehnlich', 'ungewoehnlich']).toContain(chestChoices('holz', 1, seededRng(seed))[0].rarity);
+  });
+
+  it('Gegenstände wirken: Schaden, Feuer, Verschmelzen mit 2', () => {
+    const run = new Run('ritterin', fixedRng([0]), { layout: testLayout, pool: ['bogen'] });
+    run.takeItem({ itemId: 'holz', rarity: 'gewoehnlich' });
+    expect(run.fireMax).toBe(22);
+    expect(run.fire).toBe(22);
+    run.takeItem({ itemId: 'zwillingsfeder', rarity: 'episch' });
+    run.buy(0, 0);
+    expect(run.wouldMerge(1)).toBe(true);
+  });
+
+  it('Rucksack hat 6 Plätze, danach muss man tauschen', () => {
+    const run = new Run('ritterin', fixedRng([0]), { layout: testLayout, pool: ['bogen'] });
+    const item: OwnedItem = { itemId: 'schleifstein', rarity: 'gewoehnlich' };
+    for (let i = 0; i < BACKPACK_SIZE; i++) expect(run.takeItem(item)).toBe(true);
+    expect(run.takeItem(item)).toBe(false);
+    expect(run.takeItem({ itemId: 'jagdhorn', rarity: 'selten' }, 0)).toBe(true);
+    expect(run.items[0].itemId).toBe('jagdhorn');
+  });
+
+  it('Ewige Flamme rettet das Feuer einmal', () => {
+    const run = new Run('ritterin', fixedRng([0]), { layout: testLayout, pool: ['bogen'] });
+    run.takeItem({ itemId: 'ewigeflamme', rarity: 'legendaer' });
+    expect(run.hitFire(100)).toBe(true);
+    expect(run.fire).toBe(5);
+    run.hitFire(100);
+    expect(run.fire).toBe(0);
   });
 });

@@ -64,3 +64,13 @@ export function button(
     },
   };
 }
+
+/** Kleine gezeichnete Flamme, z. B. als Symbol für Glut. */
+export function flame(scene: Phaser.Scene, x: number, y: number, scale = 1): Phaser.GameObjects.Container {
+  // Formen werden um ihre Mitte gezeichnet: Spitze oben, runder Bauch unten.
+  const outer = scene.add.triangle(0, -8, 13, 0, 0, 26, 26, 26, 0xe8553d);
+  const base = scene.add.circle(0, 6, 13, 0xe8553d);
+  const tip = scene.add.triangle(0, 2, 7, 0, 0, 14, 14, 14, 0xffd35a);
+  const inner = scene.add.circle(0, 9, 7, 0xffd35a);
+  return scene.add.container(x, y, [outer, base, tip, inner]).setScale(scale);
+}

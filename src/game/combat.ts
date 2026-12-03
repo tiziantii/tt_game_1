@@ -1,9 +1,10 @@
 import { allyById } from './allies';
-import { ENEMIES, type EnemyType } from './enemies';
+import { ENEMIES, type EnemyId, type EnemyType } from './enemies';
 import type { Hero } from './heroes';
-import { pathLength, pointAt, type Point } from './map';
+import { CHEST_CHANCE, type ChestKind, type Modifiers } from './items';
+import { FIRE, pathLength, pointAt, type Point } from './map';
 import type { Run } from './run';
-import { allyStats } from './stats';
+import { allyStats, auraRadius, specialCooldown } from './stats';
 import { waveSpawns, type Spawn } from './waves';
 
 // Der Kampf einer Welle, ganz ohne Grafik. Die Szene ruft step() ca. 60-mal pro
@@ -13,7 +14,6 @@ import { waveSpawns, type Spawn } from './waves';
 export interface EnemyState {
   id: number;
   type: EnemyType;
-  path: number;
   dist: number;
   length: number;
   hp: number;
@@ -23,6 +23,7 @@ export interface EnemyState {
   slowFactor: number;
   x: number;
   y: number;
+  route: Point[]; // der Weg, dem dieser Gegner folgt
 }
 
 export type CombatEvent =
@@ -30,7 +31,8 @@ export type CombatEvent =
   | { kind: 'shot'; from: Point; to: Point; slot: number | null }
   | { kind: 'splash'; at: Point; radius: number }
   | { kind: 'popped'; enemy: EnemyState }
-  | { kind: 'leaked'; enemy: EnemyState }
+  | { kind: 'leaked'; enemy: EnemyState; revived: boolean }
+  | { kind: 'chest'; at: Point; chest: ChestKind }
   | { kind: 'special'; at: Point; radius: number };
 
 export class Battle {
@@ -42,6 +44,8 @@ export class Battle {
   private cooldowns: number[];
   private heroCooldown = 0;
   private nextId = 1;
+  private mods: Modifiers;
+  private aura: number;
 
   constructor(
     private run: Run,
@@ -50,8 +54,10 @@ export class Battle {
     heroPos: Point,
     specialReadyAt = 0,
   ) {
-    this.queue = waveSpawns(wave);
+    this.queue = waveSpawns(wave, run.roster);
     this.cooldowns = run.slots.map(() => 0);
+    this.mods = run.mods;
+    this.aura = auraRadius(hero, this.mods);
     this.heroPos = { ...heroPos };
     this.specialReadyAt = specialReadyAt;
   }
@@ -65,7 +71,7 @@ export class Battle {
   }
 
   inAura(p: Point): boolean {
-    return Math.hypot(p.x - this.heroPos.x, p.y - this.heroPos.y) <= this.hero.aura.radius;
+    return Math.hypot(p.x - this.heroPos.x, p.y - this.heroPos.y) <= this.aura;
   }
 
   step(dtMs: number): CombatEvent[] {
@@ -80,13 +86,13 @@ export class Battle {
         const slow = this.time < e.slowUntil ? e.slowFactor : 1;
         e.dist += (e.type.speed * slow * dtMs) / 1000;
       }
-      const p = pointAt(this.run.layout.paths[e.path], e.dist);
+      const p = pointAt(e.route, e.dist);
       e.x = p.x;
       e.y = p.y;
       if (e.dist >= e.length) {
-        this.run.hitFire(e.type.fireDamage);
+        const revived = this.run.hitFire(e.type.fireDamage);
         this.enemies = this.enemies.filter((x) => x !== e);
-        events.push({ kind: 'leaked', enemy: e });
+        events.push({ kind: 'leaked', enemy: e, revived });
       }
     }
 
@@ -99,7 +105,7 @@ export class Battle {
       this.cooldowns[i] -= dtMs;
       if (this.cooldowns[i] > 0) return;
       const pos = this.run.layout.slots[i];
-      const stats = allyStats(ally, placed.level, counts, this.hero, this.inAura(pos));
+      const stats = allyStats(ally, placed.level, counts, this.hero, this.inAura(pos), this.mods);
       const target = this.findTarget(pos, stats.range);
       if (!target) return;
       this.cooldowns[i] = stats.cooldownMs;
@@ -125,7 +131,7 @@ export class Battle {
       if (target) {
         this.heroCooldown = this.hero.attack.cooldownMs;
         events.push({ kind: 'shot', from: { ...this.heroPos }, to: { x: target.x, y: target.y }, slot: null });
-        this.hit(target, this.hero.attack.damage, events);
+        this.hit(target, Math.round(this.hero.attack.damage * (1 + this.mods.damage)), events);
       }
     }
     return events;
@@ -133,10 +139,14 @@ export class Battle {
 
   useSpecial(): CombatEvent[] {
     if (!this.specialReady) return [];
-    this.specialReadyAt = this.time + this.hero.special.cooldownMs;
+    this.specialReadyAt = this.time + specialCooldown(this.hero, this.mods);
     const effect = this.hero.special.effect;
     const events: CombatEvent[] = [{ kind: 'special', at: { ...this.heroPos }, radius: effect.radius }];
     for (const e of this.enemiesNear(this.heroPos, effect.radius)) {
+      if (e.type.boss && effect.kind === 'sleep') {
+        e.sleepUntil = this.time + effect.seconds * 400; // Bosse sind nur kurz müde
+        continue;
+      }
       if (effect.kind === 'shockwave') {
         e.dist = Math.max(0, e.dist - effect.pushBack);
         this.hit(e, effect.damage, events);
@@ -163,25 +173,44 @@ export class Battle {
 
   private hit(e: EnemyState, damage: number, events: CombatEvent[]): void {
     if (!this.enemies.includes(e)) return;
-    e.hp -= damage;
-    if (e.hp <= 0) {
-      this.run.glut += e.type.reward;
-      this.enemies = this.enemies.filter((x) => x !== e);
-      events.push({ kind: 'popped', enemy: e });
+    e.hp -= Math.max(1, damage - e.type.armor);
+    if (e.hp > 0) return;
+    this.run.glut += e.type.reward;
+    this.enemies = this.enemies.filter((x) => x !== e);
+    events.push({ kind: 'popped', enemy: e });
+    // Kisten: Bosse immer Gold, normale Gegner manchmal Holz
+    if (e.type.boss) {
+      this.run.chests.push('gold');
+      events.push({ kind: 'chest', at: { x: e.x, y: e.y }, chest: 'gold' });
+    } else if (this.run.rng() < CHEST_CHANCE + this.mods.chestChance) {
+      this.run.chests.push('holz');
+      events.push({ kind: 'chest', at: { x: e.x, y: e.y }, chest: 'holz' });
+    }
+    // Schneeball-Troll zerfällt in 3 kleine
+    if (e.type.splitInto) {
+      for (let i = 0; i < 3; i++) {
+        events.push(this.spawnAt(e.type.splitInto as EnemyId, e.route, Math.max(0, e.dist - i * 25), e.maxHp / 10 / ENEMIES[e.type.splitInto as EnemyId].hp));
+      }
     }
   }
 
   private spawn(s: Spawn): CombatEvent {
     const type = ENEMIES[s.enemy];
     const path = this.run.layout.paths[s.path];
-    const start = pointAt(path, 0);
-    const hp = Math.round(type.hp * s.hpMul);
+    // Fliegende Gegner nehmen die Abkürzung direkt zum Feuer.
+    const route = type.flying ? [pointAt(path, 0), { ...FIRE }] : path;
+    return this.spawnAt(s.enemy, route, 0, s.hpMul);
+  }
+
+  private spawnAt(id: EnemyId, route: Point[], dist: number, hpMul: number): CombatEvent {
+    const type: EnemyType = ENEMIES[id];
+    const start = pointAt(route, dist);
+    const hp = Math.max(1, Math.round(type.hp * hpMul));
     const enemy: EnemyState = {
       id: this.nextId++,
       type,
-      path: s.path,
-      dist: 0,
-      length: pathLength(path),
+      dist,
+      length: pathLength(route),
       hp,
       maxHp: hp,
       sleepUntil: 0,
@@ -189,6 +218,7 @@ export class Battle {
       slowFactor: 1,
       x: start.x,
       y: start.y,
+      route,
     };
     this.enemies.push(enemy);
     return { kind: 'spawn', enemy };

@@ -13,18 +13,24 @@ zu einer stärkeren Stufe. Einfach für Kinder, mit Tiefe für Jugendliche und E
 
 - **2 Helden:** Ritterin Mara (Aura: +50 % Schaden, Fähigkeit: Schildstoß) und
   Barde Linus (Aura: schnellere Angriffe, Fähigkeit: Schlaflied)
-- **Jede Runde ist anders:** zufällige Karte (3 Wege-Vorlagen, auch gespiegelt), neu verteilte
-  Aufstellfelder und eine zufällige Auswahl von 8 aus 12 Verbündeten
-- **12 Verbündete** in 3 Familien, Laden mit 3 Karten, einmal pro Pause gratis neu würfeln
+- **Jede Runde ist anders:** Die Karte wird neu erzeugt (Wege mit zufälligen Kurven, neue
+  Aufstellfelder), dazu eine zufällige Auswahl von 8 aus 12 Verbündeten und 3 Gegnerarten
+- **20 Wellen**, Bosse in Welle 5, 10, 15 und 20 (Nebelkröte, Sturmeule, Schneeball-Troll, Nachtriese)
+- **Kisten und Gegenstände:** Gegner lassen manchmal eine Holzkiste fallen, Bosse immer eine
+  Goldkiste. Nach der Welle wählt man 1 von 3 Gegenständen für den Rucksack (6 Plätze).
+  Stufen: Gewöhnlich (grau), Ungewöhnlich (grün), Selten (blau), Episch (lila), Legendär (gold)
 - **Familien-Boni** ab 2 und 4 Stück: Menschen mehr Schaden, Tiere schneller, Gebäude mehr Reichweite für alle
 - **Verschmelzen:** 3 gleiche ergeben Stufe 2 (★★)
-- **12 Wellen** mit 3 Gegnertypen, in der letzten kommt der Nachtriese
 - Glut (Spielwährung) gibt es für besiegte Gegner und überstandene Wellen. Kein Echtgeld.
 
-**So spielst du:** Im Lager auf eine Karte tippen (kaufen), dann auf ein freies Feld
-(aufstellen). Einen aufgestellten Verbündeten antippen und dann ein freies Feld, um ihn
-umzustellen. „Los!“ startet die Welle. In der Welle mit dem Finger den Helden bewegen,
-damit seine Aura die richtigen Verbündeten stärkt, und die Fähigkeit im richtigen Moment nutzen.
+**So spielst du:**
+- Verbündete aus dem Laden **auf ein Feld ziehen** (oder Karte antippen, dann Feld antippen).
+  Bezahlt wird erst, wenn er steht. Woanders loslassen oder ins Leere tippen bricht ab.
+- Aufgestellte Verbündete **auf ein anderes Feld ziehen** (tauscht, wenn besetzt) oder
+  **nach unten ziehen zum Verkaufen**.
+- Den Helden kannst du im Lager ziehen oder ins Leere tippen, damit er dorthin läuft.
+- „Los!“ startet die Welle. In der Welle mit dem Finger den Helden bewegen und die Fähigkeit nutzen.
+- Oben rechts siehst du deine Glut und darunter den Rucksack. Ein Gegenstand antippen zeigt, was er macht.
 
 ## Ordner-Übersicht
 
