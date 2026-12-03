@@ -4,7 +4,7 @@ import { MenuScene } from './scenes/MenuScene';
 
 // Startpunkt des Spiels. Hier wird nur eingestellt, WIE das Spiel läuft
 // (Größe, Skalierung fürs Handy). WAS passiert, steht in den Szenen.
-new Phaser.Game({
+const game = new Phaser.Game({
   type: Phaser.AUTO,
   parent: 'game',
   backgroundColor: '#1d2440',
@@ -17,3 +17,6 @@ new Phaser.Game({
   input: { activePointers: 2 },
   scene: [MenuScene, BattleScene],
 });
+
+// Nur beim Entwickeln: Zugriff für automatische Tests im Browser.
+if (import.meta.env.DEV) (window as unknown as { game: Phaser.Game }).game = game;

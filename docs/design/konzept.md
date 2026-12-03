@@ -23,10 +23,11 @@ Alle Werte sind in `src/game/` und können ohne Programmierkenntnisse angepasst 
 | `heroes.ts` | Helden, Auren, Spezialfähigkeiten. Neuer Held = neuer Eintrag. |
 | `allies.ts` | Verbündete: Familie, Kosten, Reichweite, Schaden, Tempo |
 | `traits.ts` | Familien-Boni und ihre Stufen |
-| `enemies.ts` | Gegner: Leben, Tempo, Belohnung |
+| `enemies.ts` | Gegner und Bosse: Leben, Tempo, Rüstung, Belohnung, Besonderheiten |
 | `waves.ts` | Welche Gegner in welcher Welle kommen |
-| `map.ts` | Wege-Vorlagen und Regeln für zufällige Aufstellfelder |
-| `combat.ts` | Ablauf des Kampfs (wer trifft wen, wann) |
+| `map.ts` | Erzeugt jede Runde eine neue Karte (Wege und Aufstellfelder) |
+| `items.ts` | Gegenstände, Stufen, Kisten, Rucksack |
+| `combat.ts` | Ablauf des Kampfs (wer trifft wen, Kisten, Boss-Besonderheiten) |
 | `sim.ts` | Balancing-Simulation mit Computer-Spielern |
 | `run.ts` | Startwerte (Glut, Feuer), Laden, Verschmelzen |
 
@@ -35,8 +36,10 @@ Alle Werte sind in `src/game/` und können ohne Programmierkenntnisse angepasst 
 - [x] 2 Helden mit Aura und Fähigkeit, Auswahl im Startbildschirm
 - [x] 12 Verbündete aus 3 Familien (pro Runde 8 zufällig), Laden, Neu würfeln, Verschmelzen auf Stufe 2
 - [x] Familien-Boni ab 2 und 4
-- [x] 3 Karten-Vorlagen mit je 2 Wegen, zufällig gespiegelt, 12 zufällige Aufstellfelder
-- [x] 3 Gegnertypen und Boss, 12 Wellen
+- [x] Jede Runde eine neu erzeugte Karte (2 Wege, 12 Aufstellfelder)
+- [x] 5 Gegnerarten (pro Runde 3), 20 Wellen, Bosse in Welle 5, 10, 15, 20
+- [x] Kisten (Holz, Gold) und 16 Gegenstände in 5 Stufen, Rucksack mit 6 Plätzen
+- [x] Ziehen und Ablegen, Kauf jederzeit abbrechbar, Verkaufen, Glut-Anzeige mit Flamme
 - [x] Zufall pro Runde: Karte, Felder, Auswahl der Verbündeten
 - [x] Erstes grobes Balancing per Simulation
 - [ ] Feines Balancing nach echten Testrunden
@@ -51,7 +54,8 @@ Alle Werte sind in `src/game/` und können ohne Programmierkenntnisse angepasst 
 | Spielweise | Ziel | Stand (3.12.2026) |
 | --- | --- | --- |
 | nichts kaufen | verliert in Welle 2 bis 3 | Ø Welle 2,3 |
-| zufällig kaufen und aufstellen | gewinnt selten | ca. 23 % Siege |
-| überlegt kaufen und aufstellen | gewinnt ungefähr jede zweite Runde | ca. 50 % Siege |
+| zufällig kaufen und aufstellen | gewinnt selten | ca. 25–30 % Siege |
+| überlegt kaufen und aufstellen | gewinnt ungefähr jede zweite Runde | ca. 45–50 % Siege |
 
-Gegner werden pro Welle um 28 % zäher (`waves.ts`). Das ist der wichtigste Regler.
+Stand mit 20 Wellen. Gegner werden pro Welle um 13 % zäher (`HP_GROWTH` in `waves.ts`).
+Das ist der wichtigste Regler.

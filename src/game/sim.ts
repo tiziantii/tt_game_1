@@ -4,6 +4,7 @@ import { heroById } from './heroes';
 import { FIRE, type Point } from './map';
 import { seededRng } from './rng';
 import { Run } from './run';
+import { auraRadius } from './stats';
 import { TOTAL_WAVES } from './waves';
 
 // Balancing-Simulation: Ein einfacher Computer-Spieler spielt viele Runden.
@@ -37,10 +38,15 @@ function coverage(run: Run, slot: Point, range: number): number {
 
 function shopPhase(run: Run, strategy: Strategy, rng: () => number): void {
   if (strategy === 'nichts') return;
+  // Kisten öffnen
+  for (let chest = run.openChest(); chest; chest = run.openChest()) {
+    const pick = strategy === 'clever' ? chest.choices[0] : chest.choices[Math.floor(rng() * chest.choices.length)];
+    run.takeItem(pick, 0);
+  }
   for (let guard = 0; guard < 20; guard++) {
     const options = run.shop
       .map((id, i) => ({ id, i }))
-      .filter((o): o is { id: string; i: number } => o.id !== null && allyById(o.id).cost <= run.glut);
+      .filter((o): o is { id: string; i: number } => o.id !== null && run.canAfford(o.i));
     if (options.length === 0) {
       if (run.rerollCost() === 0 && run.reroll()) continue;
       return;
@@ -48,15 +54,17 @@ function shopPhase(run: Run, strategy: Strategy, rng: () => number): void {
     const pick = strategy === 'clever'
       ? options.sort((a, b) => run.placedIds().filter((x) => x === b.id).length - run.placedIds().filter((x) => x === a.id).length)[0]
       : options[Math.floor(rng() * options.length)];
-    const result = run.buy(pick.i);
-    if (!result.ok) return;
-    if (result.merged) continue;
+    if (run.wouldMerge(pick.i)) {
+      run.buy(pick.i, null);
+      continue;
+    }
     const free = run.freeSlots();
-    const ally = allyById(result.allyId);
+    if (free.length === 0) return;
+    const ally = allyById(pick.id);
     const slot = strategy === 'clever'
       ? free.sort((a, b) => coverage(run, run.layout.slots[b], ally.range || 150) - coverage(run, run.layout.slots[a], ally.range || 150))[0]
       : free[Math.floor(rng() * free.length)];
-    run.place(result.allyId, slot);
+    if (!run.buy(pick.i, slot).ok) return;
   }
 }
 
@@ -80,7 +88,7 @@ export function simulateRun(heroId: string, seed: number, strategy: Strategy): S
   const run = new Run(heroId, rng);
   while (!run.finished) {
     shopPhase(run, strategy, rng);
-    const pos = strategy === 'clever' ? heroSpot(run, hero.aura.radius) : { x: FIRE.x, y: FIRE.y - 140 };
+    const pos = strategy === 'clever' ? heroSpot(run, auraRadius(hero, run.mods)) : { x: FIRE.x, y: FIRE.y - 140 };
     const battle = new Battle(run, hero, run.wave + 1, pos);
     while (!battle.done && run.fire > 0) {
       battle.step(50);
