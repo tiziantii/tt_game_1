@@ -13,7 +13,9 @@ zu einer stärkeren Stufe. Einfach für Kinder, mit Tiefe für Jugendliche und E
 
 - **2 Helden:** Ritterin Mara (Aura: +50 % Schaden, Fähigkeit: Schildstoß) und
   Barde Linus (Aura: schnellere Angriffe, Fähigkeit: Schlaflied)
-- **8 Verbündete** in 3 Familien, Laden mit 3 Karten, einmal pro Pause gratis neu würfeln
+- **Jede Runde ist anders:** zufällige Karte (3 Wege-Vorlagen, auch gespiegelt), neu verteilte
+  Aufstellfelder und eine zufällige Auswahl von 8 aus 12 Verbündeten
+- **12 Verbündete** in 3 Familien, Laden mit 3 Karten, einmal pro Pause gratis neu würfeln
 - **Familien-Boni** ab 2 und 4 Stück: Menschen mehr Schaden, Tiere schneller, Gebäude mehr Reichweite für alle
 - **Verschmelzen:** 3 gleiche ergeben Stufe 2 (★★)
 - **12 Wellen** mit 3 Gegnertypen, in der letzten kommt der Nachtriese
@@ -44,6 +46,7 @@ Du brauchst [Node.js](https://nodejs.org) Version 22 oder neuer.
 npm install      # einmalig: lädt die Bausteine
 npm run dev      # startet das Spiel lokal, Adresse steht im Terminal
 npm test         # prüft die Spielregeln automatisch
+npm run balance  # Computer-Spieler spielen 600 Runden und zeigen, wie schwer es ist
 npm run build    # baut die fertige Version in den Ordner dist/
 ```
 

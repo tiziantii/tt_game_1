@@ -1,12 +1,17 @@
+import { shuffle, type Rng } from './rng';
+
 // Alle Verbündeten. Jeder gehört zu einer Familie (Menschen, Tiere, Gebäude).
 // Familien geben Boni, wenn man genug davon aufstellt (siehe traits.ts).
+// Pro Runde ist nur eine zufällige Auswahl im Laden (siehe drawPool).
 
 export type Family = 'menschen' | 'tiere' | 'gebaeude';
 
 export type AllyAbility =
   | { kind: 'attack' }
   | { kind: 'heal'; perWave: number } // heilt das Lagerfeuer nach jeder Welle
-  | { kind: 'income'; perWave: number }; // bringt nach jeder Welle extra Glut
+  | { kind: 'income'; perWave: number } // bringt nach jeder Welle extra Glut
+  | { kind: 'slow'; factor: number; seconds: number } // getroffene Gegner werden langsamer
+  | { kind: 'splash'; radius: number }; // trifft auch Gegner rund um das Ziel
 
 export interface AllyType {
   id: string;
@@ -34,15 +39,40 @@ export const FAMILY_COLORS: Record<Family, number> = {
 };
 
 export const ALLIES: readonly AllyType[] = [
-  { id: 'bogen', name: 'Bogenschützin', family: 'menschen', letter: 'B', cost: 3, range: 230, damage: 10, cooldownMs: 800, ability: { kind: 'attack' }, text: 'Schießt weit.' },
-  { id: 'speer', name: 'Speerträger', family: 'menschen', letter: 'S', cost: 3, range: 125, damage: 18, cooldownMs: 900, ability: { kind: 'attack' }, text: 'Sticht kräftig zu.' },
-  { id: 'heilerin', name: 'Kräuterheilerin', family: 'menschen', letter: 'H', cost: 4, range: 150, damage: 5, cooldownMs: 1000, ability: { kind: 'heal', perWave: 2 }, text: 'Heilt das Feuer nach jeder Welle.' },
-  { id: 'wolf', name: 'Wolf', family: 'tiere', letter: 'W', cost: 3, range: 105, damage: 20, cooldownMs: 650, ability: { kind: 'attack' }, text: 'Schnell und bissig.' },
-  { id: 'eule', name: 'Eule', family: 'tiere', letter: 'E', cost: 3, range: 270, damage: 6, cooldownMs: 550, ability: { kind: 'attack' }, text: 'Sieht alles, pickt oft.' },
-  { id: 'baer', name: 'Bär', family: 'tiere', letter: 'Ä', cost: 4, range: 95, damage: 42, cooldownMs: 1400, ability: { kind: 'attack' }, text: 'Langsam, aber stark.' },
-  { id: 'turm', name: 'Wachturm', family: 'gebaeude', letter: 'T', cost: 4, range: 310, damage: 14, cooldownMs: 1100, ability: { kind: 'attack' }, text: 'Sehr große Reichweite.' },
+  // Menschen
+  { id: 'bogen', name: 'Bogenschützin', family: 'menschen', letter: 'B', cost: 3, range: 220, damage: 11, cooldownMs: 800, ability: { kind: 'attack' }, text: 'Schießt weit.' },
+  { id: 'speer', name: 'Speerträger', family: 'menschen', letter: 'S', cost: 3, range: 130, damage: 20, cooldownMs: 900, ability: { kind: 'attack' }, text: 'Sticht kräftig zu.' },
+  { id: 'fackel', name: 'Fackelträgerin', family: 'menschen', letter: 'F', cost: 3, range: 150, damage: 7, cooldownMs: 420, ability: { kind: 'attack' }, text: 'Wirbelt schnell mit der Fackel.' },
+  { id: 'heilerin', name: 'Kräuterheilerin', family: 'menschen', letter: 'H', cost: 4, range: 150, damage: 6, cooldownMs: 1000, ability: { kind: 'heal', perWave: 2 }, text: 'Heilt das Feuer nach jeder Welle.' },
+  // Tiere
+  { id: 'wolf', name: 'Wolf', family: 'tiere', letter: 'W', cost: 3, range: 110, damage: 20, cooldownMs: 650, ability: { kind: 'attack' }, text: 'Schnell und bissig.' },
+  { id: 'eule', name: 'Eule', family: 'tiere', letter: 'E', cost: 3, range: 260, damage: 7, cooldownMs: 550, ability: { kind: 'attack' }, text: 'Sieht alles, pickt oft.' },
+  { id: 'baer', name: 'Bär', family: 'tiere', letter: 'Ä', cost: 4, range: 100, damage: 45, cooldownMs: 1400, ability: { kind: 'attack' }, text: 'Langsam, aber stark.' },
+  { id: 'frosch', name: 'Klebefrosch', family: 'tiere', letter: 'K', cost: 3, range: 170, damage: 5, cooldownMs: 800, ability: { kind: 'slow', factor: 0.5, seconds: 1.5 }, text: 'Klebrige Zunge macht Gegner langsam.' },
+  // Gebäude
+  { id: 'turm', name: 'Wachturm', family: 'gebaeude', letter: 'T', cost: 4, range: 300, damage: 15, cooldownMs: 1100, ability: { kind: 'attack' }, text: 'Sehr große Reichweite.' },
+  { id: 'katapult', name: 'Katapult', family: 'gebaeude', letter: 'P', cost: 4, range: 320, damage: 22, cooldownMs: 2000, ability: { kind: 'splash', radius: 70 }, text: 'Trifft mehrere Gegner auf einmal.' },
+  { id: 'laterne', name: 'Schlaflaterne', family: 'gebaeude', letter: 'L', cost: 3, range: 140, damage: 3, cooldownMs: 500, ability: { kind: 'slow', factor: 0.6, seconds: 1 }, text: 'Ihr Licht macht Gegner müde und langsam.' },
   { id: 'brunnen', name: 'Glutbrunnen', family: 'gebaeude', letter: 'G', cost: 3, range: 0, damage: 0, cooldownMs: 0, ability: { kind: 'income', perWave: 2 }, text: 'Bringt nach jeder Welle 2 Glut.' },
 ];
+
+export const POOL_SIZE = 8;
+export const POOL_MIN_PER_FAMILY = 2;
+
+/**
+ * Wählt zufällig aus, welche Verbündeten in dieser Runde im Laden auftauchen.
+ * Jede Familie ist mindestens zweimal dabei, damit Familien-Boni immer möglich sind.
+ */
+export function drawPool(rng: Rng): string[] {
+  const families: Family[] = ['menschen', 'tiere', 'gebaeude'];
+  const pool: string[] = [];
+  for (const f of families) {
+    pool.push(...shuffle(ALLIES.filter((a) => a.family === f), rng).slice(0, POOL_MIN_PER_FAMILY).map((a) => a.id));
+  }
+  const rest = shuffle(ALLIES.filter((a) => !pool.includes(a.id)), rng);
+  pool.push(...rest.slice(0, POOL_SIZE - pool.length).map((a) => a.id));
+  return pool;
+}
 
 export function allyById(id: string): AllyType {
   const ally = ALLIES.find((a) => a.id === id);
