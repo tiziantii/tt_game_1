@@ -5,6 +5,7 @@ import { shuffle, type Rng } from './rng';
 // Pro Runde ist nur eine zufällige Auswahl im Laden (siehe drawPool).
 
 export type Family = 'menschen' | 'tiere' | 'gebaeude';
+export type Tier = 1 | 2 | 3;
 
 export type AllyAbility =
   | { kind: 'attack' }
@@ -18,6 +19,8 @@ export interface AllyType {
   name: string;
   family: Family;
   letter: string; // Platzhalter-Symbol bis echte Grafik da ist
+  /** Seltenheit 1–3: höhere Stufen sind stärker, teurer und kommen erst mit höherem Level öfter. */
+  tier: Tier;
   cost: number;
   range: number;
   damage: number;
@@ -40,38 +43,73 @@ export const FAMILY_COLORS: Record<Family, number> = {
 
 export const ALLIES: readonly AllyType[] = [
   // Menschen
-  { id: 'bogen', name: 'Bogenschützin', family: 'menschen', letter: 'B', cost: 3, range: 220, damage: 11, cooldownMs: 800, ability: { kind: 'attack' }, text: 'Schießt weit.' },
-  { id: 'speer', name: 'Speerträger', family: 'menschen', letter: 'S', cost: 3, range: 130, damage: 20, cooldownMs: 900, ability: { kind: 'attack' }, text: 'Sticht kräftig zu.' },
-  { id: 'fackel', name: 'Fackelträgerin', family: 'menschen', letter: 'F', cost: 3, range: 150, damage: 7, cooldownMs: 420, ability: { kind: 'attack' }, text: 'Wirbelt schnell mit der Fackel.' },
-  { id: 'heilerin', name: 'Kräuterheilerin', family: 'menschen', letter: 'H', cost: 4, range: 150, damage: 6, cooldownMs: 1000, ability: { kind: 'heal', perWave: 2 }, text: 'Heilt das Feuer nach jeder Welle.' },
+  { id: 'bogen', name: 'Bogenschützin', family: 'menschen', letter: 'B', tier: 1, cost: 1, range: 220, damage: 11, cooldownMs: 800, ability: { kind: 'attack' }, text: 'Schießt weit.' },
+  { id: 'speer', name: 'Speerträger', family: 'menschen', letter: 'S', tier: 2, cost: 2, range: 130, damage: 22, cooldownMs: 900, ability: { kind: 'attack' }, text: 'Sticht kräftig zu.' },
+  { id: 'fackel', name: 'Fackelträgerin', family: 'menschen', letter: 'F', tier: 1, cost: 1, range: 150, damage: 7, cooldownMs: 420, ability: { kind: 'attack' }, text: 'Wirbelt schnell mit der Fackel.' },
+  { id: 'heilerin', name: 'Kräuterheilerin', family: 'menschen', letter: 'H', tier: 2, cost: 2, range: 150, damage: 8, cooldownMs: 1000, ability: { kind: 'heal', perWave: 2 }, text: 'Heilt das Feuer nach jeder Welle.' },
   // Tiere
-  { id: 'wolf', name: 'Wolf', family: 'tiere', letter: 'W', cost: 3, range: 110, damage: 20, cooldownMs: 650, ability: { kind: 'attack' }, text: 'Schnell und bissig.' },
-  { id: 'eule', name: 'Eule', family: 'tiere', letter: 'E', cost: 3, range: 260, damage: 7, cooldownMs: 550, ability: { kind: 'attack' }, text: 'Sieht alles, pickt oft.' },
-  { id: 'baer', name: 'Bär', family: 'tiere', letter: 'Ä', cost: 4, range: 100, damage: 45, cooldownMs: 1400, ability: { kind: 'attack' }, text: 'Langsam, aber stark.' },
-  { id: 'frosch', name: 'Klebefrosch', family: 'tiere', letter: 'K', cost: 3, range: 170, damage: 5, cooldownMs: 800, ability: { kind: 'slow', factor: 0.5, seconds: 1.5 }, text: 'Klebrige Zunge macht Gegner langsam.' },
+  { id: 'wolf', name: 'Wolf', family: 'tiere', letter: 'W', tier: 2, cost: 2, range: 110, damage: 20, cooldownMs: 650, ability: { kind: 'attack' }, text: 'Schnell und bissig.' },
+  { id: 'eule', name: 'Eule', family: 'tiere', letter: 'E', tier: 1, cost: 1, range: 260, damage: 7, cooldownMs: 550, ability: { kind: 'attack' }, text: 'Sieht alles, pickt oft.' },
+  { id: 'baer', name: 'Bär', family: 'tiere', letter: 'Ä', tier: 3, cost: 3, range: 110, damage: 60, cooldownMs: 1300, ability: { kind: 'splash', radius: 45 }, text: 'Langsam, aber stark. Seine Tatze trifft mehrere.' },
+  { id: 'frosch', name: 'Klebefrosch', family: 'tiere', letter: 'K', tier: 1, cost: 1, range: 170, damage: 5, cooldownMs: 800, ability: { kind: 'slow', factor: 0.5, seconds: 1.5 }, text: 'Klebrige Zunge macht Gegner langsam.' },
   // Gebäude
-  { id: 'turm', name: 'Wachturm', family: 'gebaeude', letter: 'T', cost: 4, range: 300, damage: 15, cooldownMs: 1100, ability: { kind: 'attack' }, text: 'Sehr große Reichweite.' },
-  { id: 'katapult', name: 'Katapult', family: 'gebaeude', letter: 'P', cost: 4, range: 320, damage: 22, cooldownMs: 2000, ability: { kind: 'splash', radius: 70 }, text: 'Trifft mehrere Gegner auf einmal.' },
-  { id: 'laterne', name: 'Schlaflaterne', family: 'gebaeude', letter: 'L', cost: 3, range: 140, damage: 3, cooldownMs: 500, ability: { kind: 'slow', factor: 0.6, seconds: 1 }, text: 'Ihr Licht macht Gegner müde und langsam.' },
-  { id: 'brunnen', name: 'Glutbrunnen', family: 'gebaeude', letter: 'G', cost: 3, range: 0, damage: 0, cooldownMs: 0, ability: { kind: 'income', perWave: 2 }, text: 'Bringt nach jeder Welle 2 Glut.' },
+  { id: 'turm', name: 'Wachturm', family: 'gebaeude', letter: 'T', tier: 3, cost: 3, range: 300, damage: 26, cooldownMs: 1100, ability: { kind: 'attack' }, text: 'Sehr große Reichweite.' },
+  { id: 'katapult', name: 'Katapult', family: 'gebaeude', letter: 'P', tier: 3, cost: 3, range: 320, damage: 30, cooldownMs: 2000, ability: { kind: 'splash', radius: 70 }, text: 'Trifft mehrere Gegner auf einmal.' },
+  { id: 'laterne', name: 'Schlaflaterne', family: 'gebaeude', letter: 'L', tier: 1, cost: 1, range: 140, damage: 3, cooldownMs: 500, ability: { kind: 'slow', factor: 0.6, seconds: 1 }, text: 'Ihr Licht macht Gegner müde und langsam.' },
+  { id: 'brunnen', name: 'Glutbrunnen', family: 'gebaeude', letter: 'G', tier: 2, cost: 2, range: 0, damage: 0, cooldownMs: 0, ability: { kind: 'income', perWave: 1 }, text: 'Bringt nach jeder Welle 1 Glut (Stufe 2: 2, Stufe 3: 3).' },
 ];
 
 export const POOL_SIZE = 8;
 export const POOL_MIN_PER_FAMILY = 2;
 
+// ---------- Gemeinsamer Einheiten-Beutel (wie bei Auto-Battlern) ----------
+// Von jedem Verbündeten gibt es pro Runde nur eine feste Anzahl Kopien.
+// Was man kauft (oder was gerade im Laden liegt), fehlt im Beutel.
+// Verkauft man eine Einheit, kommen ihre Kopien zurück in den Beutel.
+// Für ★★★ braucht man 9 Kopien – bei seltenen Einheiten sind das fast alle!
+
+export const TIER_COPIES: Record<Tier, number> = { 1: 12, 2: 10, 3: 9 };
+
+/**
+ * Chance (in %) für Seltenheit 1, 2 und 3 im Laden, je nach Spieler-Level.
+ * Index 0 = Level 1. Höheres Level = seltenere, stärkere Einheiten.
+ */
+export const TIER_ODDS: readonly (readonly [number, number, number])[] = [
+  [100, 0, 0],
+  [80, 20, 0],
+  [65, 30, 5],
+  [50, 38, 12],
+  [40, 40, 20],
+  [30, 40, 30],
+  [22, 38, 40],
+  [15, 35, 50],
+];
+
+export const TIER_COLORS: Record<Tier, number> = { 1: 0xb8c0cc, 2: 0x4fa3ff, 3: 0xb36bff };
+
+export function tierOdds(level: number): readonly [number, number, number] {
+  return TIER_ODDS[Math.max(0, Math.min(TIER_ODDS.length - 1, level - 1))];
+}
+
 /**
  * Wählt zufällig aus, welche Verbündeten in dieser Runde im Laden auftauchen.
- * Jede Familie ist mindestens zweimal dabei, damit Familien-Boni immer möglich sind.
+ * Jede Familie ist mindestens zweimal dabei (damit Familien-Boni immer möglich sind)
+ * und jede Seltenheit mindestens einmal.
  */
 export function drawPool(rng: Rng): string[] {
   const families: Family[] = ['menschen', 'tiere', 'gebaeude'];
-  const pool: string[] = [];
-  for (const f of families) {
-    pool.push(...shuffle(ALLIES.filter((a) => a.family === f), rng).slice(0, POOL_MIN_PER_FAMILY).map((a) => a.id));
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const pool: string[] = [];
+    for (const f of families) {
+      pool.push(...shuffle(ALLIES.filter((a) => a.family === f), rng).slice(0, POOL_MIN_PER_FAMILY).map((a) => a.id));
+    }
+    const rest = shuffle(ALLIES.filter((a) => !pool.includes(a.id)), rng);
+    pool.push(...rest.slice(0, POOL_SIZE - pool.length).map((a) => a.id));
+    const tiers = new Set(pool.map((id) => allyById(id).tier));
+    if (tiers.size === 3) return pool;
   }
-  const rest = shuffle(ALLIES.filter((a) => !pool.includes(a.id)), rng);
-  pool.push(...rest.slice(0, POOL_SIZE - pool.length).map((a) => a.id));
-  return pool;
+  // Sicherheitsnetz (praktisch nie nötig)
+  return ['bogen', 'fackel', 'eule', 'wolf', 'speer', 'laterne', 'turm', 'brunnen'];
 }
 
 export function allyById(id: string): AllyType {

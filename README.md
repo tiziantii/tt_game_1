@@ -13,7 +13,16 @@ zu einer stärkeren Stufe. Einfach für Kinder, mit Tiefe für Jugendliche und E
 
 - **2 Helden:** Ritterin Mara (Aura: +50 % Schaden, Fähigkeit: Schildstoß) und
   Barde Linus (Aura: schnellere Angriffe, Fähigkeit: Schlaflied)
-- **Jede Runde ist anders:** Die Karte wird neu erzeugt (ein Weg mit zufälligen Kurven), dazu eine zufällige Auswahl von 8 aus 12 Verbündeten und 3 Gegnerarten
+- **Gegner kommen als Masse von vorne:** Jede Welle dauert **30 Sekunden**. Die Nachtwesen kommen
+  in Gruppen oben aus dem Wald und laufen direkt zum Lagerfeuer. Dort pusten sie jede Sekunde,
+  bis sie platzen. Ist die Zeit um, schlafen alle übrigen ein. Nur ein Boss muss wirklich besiegt werden.
+  Gegner laufen um Steine und Verbündete herum: Mit der Aufstellung lenkt man die Masse.
+- **Lagerfeuer mit Funkenschleuder:** Das Feuer schießt selbst auf Gegner in seiner Nähe.
+- **Jede Runde ist anders:** Neue Steine auf der Wiese, eine zufällige Auswahl von 8 aus 12 Verbündeten und 3 Gegnerarten
+- **Einheiten-Beutel (wie bei Auto-Battlern):** Von jedem Verbündeten gibt es nur eine feste Anzahl
+  Kopien (◆ 12, ◆◆ 10, ◆◆◆ 9). Die Karte zeigt, wie viele noch im Beutel sind. Verkaufen legt sie zurück.
+  Die Edelsteine oben links zeigen die Seltenheit. Höheres Level = seltenere, stärkere Karten
+  (Level antippen zeigt die Chancen).
 - **20 Wellen**, Bosse in Welle 5, 10, 15 und 20 (Nebelkröte, Sturmeule, Schneeball-Troll, Nachtriese)
 - **Kisten und Gegenstände:** Gegner lassen manchmal eine Holzkiste fallen, Bosse immer eine
   Goldkiste. Nach der Welle wählt man 1 von 3 Gegenständen für den Rucksack (6 Plätze).
@@ -25,24 +34,35 @@ zu einer stärkeren Stufe. Einfach für Kinder, mit Tiefe für Jugendliche und E
   Gebäude mehr Reichweite für alle. Oben steht immer, was gerade wirkt.
 - **Verschmelzen:** 3 gleiche ergeben Stufe 2 (★★), 3 von Stufe 2 ergeben Stufe 3 (★★★).
   Dabei zählen Bank und Wiese zusammen.
-- **Neu würfeln:** Nur das allererste Mal ist gratis (gut sichtbar mit „GRATIS“), danach 2 Glut.
+- **Neu würfeln:** Nur das allererste Mal ist gratis (gut sichtbar mit „GRATIS“), danach 1 Glut.
 - **Karten sperren:** Das kleine Schloss oben rechts auf einer Karte hält sie fest. Gesperrte
   Karten bleiben beim Neu-Würfeln und nach der Welle liegen, bis man sie kauft oder entsperrt.
 - **Musik:** Eigene, ruhige Melodie im Lager („Glühwürmchen-Ruh“) und eine abenteuerliche
   während der Welle („Aufbruch in die Nacht“), im Stil alter Handheld-Spiele. Die Noten stehen
   in `src/game/songs.ts`. Der runde ♪-Knopf oben schaltet die Musik aus und merkt sich das.
-- Glut (Spielwährung) gibt es für besiegte Gegner und überstandene Wellen. Kein Echtgeld.
+- **Glut** (Spielwährung in der Runde) ist knapp: etwas pro Welle, selten von Gegnern, dazu
+  **Zinsen** (je 10 gesparte Glut +1, höchstens +2). Verbündete kosten 1 bis 3 Glut. Kein Echtgeld.
+- **Fortschritt über alle Runden** (wird im Browser gespeichert):
+  - **Mondsteine** gibt es am Ende jeder Runde (mehr für Bosse und Sieg). In der **Werkstatt** im
+    Startmenü kauft man damit dauerhafte Verbesserungen: Funkenschleuder, Steinring (mehr Feuer),
+    Glutvorrat (mehr Start-Glut), Schatzkarte (mehr Kisten).
+  - **Heldenstufe** (bis 10): Jede Runde gibt dem gespielten Helden Helden-EXP. Jede Stufe macht
+    ihn stärker, und auf Stufe 2, 4, 6, 8 und 10 lernt er ein neues **Talent**
+    (z. B. Mara: Wirbelschlag, Linus: Wiegenlied). „Talente“ im Startmenü zeigt alle.
+  - **Skins** für die Helden: Platz ist vorbereitet, Inhalte folgen später.
+- **Mehr Leben:** Figuren atmen, springen beim Angriff nach vorn und schauen zum Ziel, der Held
+  kippt beim Laufen, Gegner watscheln, blitzen bei Treffern und schlafen am Ende ein, Funken steigen aus dem Feuer.
 
 **So spielst du:**
 - Karte im Laden **antippen = kaufen**. Der Verbündete landet auf der **Bank**.
   Man kann die Karte auch direkt auf die Wiese ziehen.
-- Von der Bank **frei auf die Wiese ziehen**, überall wo Platz ist (nicht auf den Weg, nicht ins Feuer).
+- Von der Bank **frei auf die Wiese ziehen**, überall wo Platz ist (nicht an den Waldrand, nicht auf Steine, nicht ins Feuer).
   Grün = hier geht es, Rot = hier nicht. Der Kreis zeigt die Reichweite.
   Statt Ziehen geht auch: Einheit antippen, dann auf die Wiese oder einen Bankplatz tippen.
 - Einheiten auf die Bank zurücklegen (tauscht, wenn besetzt) oder **auf den Laden ziehen zum Verkaufen**.
-- „EXP +4“ kauft Erfahrung für 4 Glut. Neues Level = größeres Team.
+- „EXP +3“ kauft Erfahrung für 3 Glut. Neues Level = größeres Team.
 - Den Helden kannst du im Lager ziehen oder ins Leere tippen, damit er dorthin läuft.
-- „Los!“ startet die Welle. In der Welle mit dem Finger den Helden bewegen und die Fähigkeit nutzen.
+- „Los!“ startet die Welle. Oben läuft die Uhr. In der Welle mit dem Finger den Helden bewegen und die Fähigkeit nutzen.
 - Oben: Welle, Feuer, Glut, Level mit EXP-Balken, Team-Größe, Rucksack und die Familien-Boni
   (antippen zeigt eine Erklärung).
 

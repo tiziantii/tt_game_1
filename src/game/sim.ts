@@ -5,6 +5,7 @@ import { FIELD, FIRE, type Point } from './map';
 import { seededRng } from './rng';
 import { EXP_BUY_COST, Run, type Unit } from './run';
 import { auraRadius } from './stats';
+import type { Modifiers } from './items';
 import { TOTAL_WAVES } from './waves';
 
 // Balancing-Simulation: Ein einfacher Computer-Spieler spielt viele Runden.
@@ -19,20 +20,26 @@ export interface SimResult {
   fire: number;
 }
 
-/** Wie viel Weg ein Platz mit dieser Reichweite abdeckt (mehr = besser). */
-function coverage(run: Run, spot: Point, range: number): number {
-  let n = 0;
-  for (const path of run.layout.paths)
-    for (let i = 1; i < path.length; i++) {
-      const a = path[i - 1];
-      const b = path[i];
-      const steps = Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / 20);
-      for (let k = 0; k < steps; k++) {
-        const x = a.x + ((b.x - a.x) * k) / steps;
-        const y = a.y + ((b.y - a.y) * k) / steps;
-        if (Math.hypot(x - spot.x, y - spot.y) <= range) n++;
-      }
+/** Punkte, über die die Gegner typischerweise laufen: Linien vom Waldrand zum Feuer. */
+const APPROACH: Point[] = (() => {
+  const pts: Point[] = [];
+  for (let sx = 80; sx <= 640; sx += 80) {
+    const steps = 24;
+    for (let k = 0; k <= steps; k++) {
+      pts.push({ x: sx + ((FIRE.x - sx) * k) / steps, y: FIELD.top + ((FIRE.y - FIELD.top) * k) / steps });
     }
+  }
+  return pts;
+})();
+
+/** Wie viel vom Anlauf der Gegner ein Platz mit dieser Reichweite abdeckt (mehr = besser). */
+function coverage(spot: Point, range: number): number {
+  let n = 0;
+  for (const p of APPROACH) {
+    const d = Math.hypot(p.x - spot.x, p.y - spot.y);
+    // Punkte nah am Feuer zählen mehr: dort kommen alle Gegner vorbei.
+    if (d <= range) n += 1 + (p.y - FIELD.top) / (FIRE.y - FIELD.top);
+  }
   return n;
 }
 
@@ -66,10 +73,10 @@ function fillBoard(run: Run, strategy: Strategy, rng: () => number): void {
     if (spots.length === 0) return;
     const range = allyById(unit.allyId).range || 150;
     // Clever nimmt den besten Platz, Zufall irgendeinen Platz, der wenigstens etwas Weg erreicht
-    const useful = spots.filter((p) => coverage(run, p, range) > 0);
+    const useful = spots.filter((p) => coverage(p, range) > 0);
     const choice = useful.length > 0 ? useful : spots;
     const spot = strategy === 'clever'
-      ? choice.reduce((best, p) => (coverage(run, p, range) > coverage(run, best, range) ? p : best))
+      ? choice.reduce((best, p) => (coverage(p, range) > coverage(best, range) ? p : best))
       : choice[Math.floor(rng() * choice.length)];
     if (run.place(unit.uid, spot) !== 'ok') return;
   }
@@ -135,10 +142,10 @@ function heroSpot(run: Run, radius: number): Point {
   return best;
 }
 
-export function simulateRun(heroId: string, seed: number, strategy: Strategy): SimResult {
+export function simulateRun(heroId: string, seed: number, strategy: Strategy, base?: Modifiers): SimResult {
   const rng = seededRng(seed);
   const hero = heroById(heroId);
-  const run = new Run(heroId, rng);
+  const run = new Run(heroId, rng, { base });
   while (!run.finished) {
     shopPhase(run, strategy, rng);
     const pos = strategy === 'clever' ? heroSpot(run, auraRadius(hero, run.mods)) : { x: FIRE.x, y: FIRE.y - 140 };
@@ -153,8 +160,8 @@ export function simulateRun(heroId: string, seed: number, strategy: Strategy): S
   return { wave: run.wave, won: run.won, fire: run.fire };
 }
 
-export function summary(heroId: string, strategy: Strategy, runs = 200) {
-  const results = Array.from({ length: runs }, (_, i) => simulateRun(heroId, 1000 + i, strategy));
+export function summary(heroId: string, strategy: Strategy, runs = 200, base?: Modifiers) {
+  const results = Array.from({ length: runs }, (_, i) => simulateRun(heroId, 1000 + i, strategy, base));
   const avgWave = results.reduce((s, r) => s + r.wave, 0) / runs;
   const winRate = results.filter((r) => r.won).length / runs;
   return { heroId, strategy, avgWave: Math.round(avgWave * 10) / 10, winRate: Math.round(winRate * 100), total: TOTAL_WAVES };
