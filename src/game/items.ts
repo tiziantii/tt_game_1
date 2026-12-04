@@ -1,5 +1,6 @@
 import type { Family } from './allies';
 import type { AuraEffect } from './heroes';
+import { pct, t } from './i18n';
 import { shuffle, type Rng } from './rng';
 
 // Gegenstände: Gegner lassen manchmal Kisten fallen, Bosse immer eine Goldkiste.
@@ -11,13 +12,7 @@ export type Rarity = 'gewoehnlich' | 'ungewoehnlich' | 'selten' | 'episch' | 'le
 
 export const RARITIES: readonly Rarity[] = ['gewoehnlich', 'ungewoehnlich', 'selten', 'episch', 'legendaer'];
 
-export const RARITY_NAMES: Record<Rarity, string> = {
-  gewoehnlich: 'Gewöhnlich',
-  ungewoehnlich: 'Ungewöhnlich',
-  selten: 'Selten',
-  episch: 'Episch',
-  legendaer: 'Legendär',
-};
+export const rarityName = (r: Rarity): string => t(`rarity.${r}`);
 
 export const RARITY_COLORS: Record<Rarity, number> = {
   gewoehnlich: 0xb8c0cc,
@@ -84,35 +79,33 @@ export function emptyModifiers(): Modifiers {
 
 export interface ItemType {
   id: string;
-  name: string;
   letter: string;
   /** Nur in diesen Stufen erhältlich. Ohne Angabe: in allen Stufen, Wert wächst mit der Stufe. */
   only?: Rarity;
   base: number; // Grundwert bei „gewöhnlich“
   apply(m: Modifiers, value: number): void;
-  text(value: number): string;
+  /** Wie der Wert im Text erscheint: Prozent, ganze Zahl, oder gar nicht. */
+  format: 'pct' | 'int' | 'none';
 }
 
-const pct = (v: number) => `${Math.round(v * 100)} %`;
-
 export const ITEMS: readonly ItemType[] = [
-  { id: 'schleifstein', name: 'Schleifstein', letter: 'S', base: 0.06, apply: (m, v) => (m.damage += v), text: (v) => `Alle machen ${pct(v)} mehr Schaden.` },
-  { id: 'jagdhorn', name: 'Jagdhorn', letter: 'J', base: 0.06, apply: (m, v) => (m.speed += v), text: (v) => `Alle greifen ${pct(v)} schneller an.` },
-  { id: 'fernrohr', name: 'Fernrohr', letter: 'F', base: 0.05, apply: (m, v) => (m.range += v), text: (v) => `Alle haben ${pct(v)} mehr Reichweite.` },
-  { id: 'wappen', name: 'Dorfwappen', letter: 'W', base: 0.1, apply: (m, v) => (m.familyDamage.menschen += v), text: (v) => `Menschen machen ${pct(v)} mehr Schaden.` },
-  { id: 'honig', name: 'Honigtopf', letter: 'H', base: 0.1, apply: (m, v) => (m.familyDamage.tiere += v), text: (v) => `Tiere machen ${pct(v)} mehr Schaden.` },
-  { id: 'baukasten', name: 'Baukasten', letter: 'B', base: 0.1, apply: (m, v) => (m.familyDamage.gebaeude += v), text: (v) => `Gebäude machen ${pct(v)} mehr Schaden.` },
-  { id: 'gluehglas', name: 'Glühwürmchen-Glas', letter: 'A', base: 0.08, apply: (m, v) => (m.auraRadius += v), text: (v) => `Die Aura des Helden ist ${pct(v)} größer.` },
-  { id: 'socken', name: 'Warme Socken', letter: 'O', base: 0.08, apply: (m, v) => (m.heroSpeed += v), text: (v) => `Der Held läuft ${pct(v)} schneller.` },
-  { id: 'sanduhr', name: 'Sanduhr', letter: 'U', base: 0.07, apply: (m, v) => (m.specialCooldown += v), text: (v) => `Die Fähigkeit lädt ${pct(v)} schneller.` },
-  { id: 'holz', name: 'Trockenes Holz', letter: 'T', base: 2, apply: (m, v) => (m.fireMax += Math.round(v)), text: (v) => `Das Feuer hält ${Math.round(v)} Treffer mehr aus.` },
-  { id: 'beutel', name: 'Glutbeutel', letter: 'G', base: 1, apply: (m, v) => (m.incomePerWave += Math.round(v)), text: (v) => `+${Math.round(v)} Glut nach jeder Welle.` },
-  { id: 'kleeblatt', name: 'Kleeblatt', letter: 'K', base: 0.01, apply: (m, v) => (m.chestChance += v), text: (v) => `Gegner lassen öfter Kisten fallen (+${pct(v)}).` },
+  { id: 'schleifstein', letter: 'S', base: 0.06, apply: (m, v) => (m.damage += v), format: 'pct' },
+  { id: 'jagdhorn', letter: 'J', base: 0.06, apply: (m, v) => (m.speed += v), format: 'pct' },
+  { id: 'fernrohr', letter: 'F', base: 0.05, apply: (m, v) => (m.range += v), format: 'pct' },
+  { id: 'wappen', letter: 'W', base: 0.1, apply: (m, v) => (m.familyDamage.menschen += v), format: 'pct' },
+  { id: 'honig', letter: 'H', base: 0.1, apply: (m, v) => (m.familyDamage.tiere += v), format: 'pct' },
+  { id: 'baukasten', letter: 'B', base: 0.1, apply: (m, v) => (m.familyDamage.gebaeude += v), format: 'pct' },
+  { id: 'gluehglas', letter: 'A', base: 0.08, apply: (m, v) => (m.auraRadius += v), format: 'pct' },
+  { id: 'socken', letter: 'O', base: 0.08, apply: (m, v) => (m.heroSpeed += v), format: 'pct' },
+  { id: 'sanduhr', letter: 'U', base: 0.07, apply: (m, v) => (m.specialCooldown += v), format: 'pct' },
+  { id: 'holz', letter: 'T', base: 2, apply: (m, v) => (m.fireMax += Math.round(v)), format: 'int' },
+  { id: 'beutel', letter: 'G', base: 1, apply: (m, v) => (m.incomePerWave += Math.round(v)), format: 'int' },
+  { id: 'kleeblatt', letter: 'K', base: 0.01, apply: (m, v) => (m.chestChance += v), format: 'pct' },
   // Besondere Gegenstände mit fester Stufe
-  { id: 'trommel', name: 'Trommel des Mutes', letter: 'D', only: 'episch', base: 0.5, apply: (m, v) => (m.specialCooldown += v), text: () => 'Die Fähigkeit lädt doppelt so schnell.' },
-  { id: 'zwillingsfeder', name: 'Zwillingsfeder', letter: 'Z', only: 'episch', base: 0, apply: (m) => (m.mergeNeeds = 2), text: () => 'Verschmelzen braucht nur 2 statt 3 gleiche.' },
-  { id: 'ewigeflamme', name: 'Ewige Flamme', letter: 'E', only: 'legendaer', base: 0, apply: (m) => (m.revives += 1), text: () => 'Einmal pro Runde geht das Feuer nicht aus, sondern brennt mit 5 wieder auf.' },
-  { id: 'krone', name: 'Krone des Lagers', letter: 'K', only: 'legendaer', base: 0, apply: (m) => (m.extraFamily += 1), text: () => 'Zählt als +1 Verbündeter jeder Familie für die Familien-Boni.' },
+  { id: 'trommel', letter: 'D', only: 'episch', base: 0.5, apply: (m, v) => (m.specialCooldown += v), format: 'none' },
+  { id: 'zwillingsfeder', letter: 'Z', only: 'episch', base: 0, apply: (m) => (m.mergeNeeds = 2), format: 'none' },
+  { id: 'ewigeflamme', letter: 'E', only: 'legendaer', base: 0, apply: (m) => (m.revives += 1), format: 'none' },
+  { id: 'krone', letter: 'K', only: 'legendaer', base: 0, apply: (m) => (m.extraFamily += 1), format: 'none' },
 ];
 
 export interface OwnedItem {
@@ -131,8 +124,13 @@ export function itemValue(owned: OwnedItem): number {
   return item.only ? item.base : item.base * RARITY_POWER[owned.rarity];
 }
 
+export const itemName = (id: string): string => t(`item.${id}.name`);
+
 export function itemText(owned: OwnedItem): string {
-  return itemById(owned.itemId).text(itemValue(owned));
+  const item = itemById(owned.itemId);
+  const v = itemValue(owned);
+  const shown = item.format === 'pct' ? pct(v) : item.format === 'int' ? String(Math.round(v)) : '';
+  return t(`item.${item.id}.text`, { v: shown });
 }
 
 export function modifiersFor(items: readonly OwnedItem[], base: Modifiers = emptyModifiers()): Modifiers {
@@ -143,7 +141,7 @@ export function modifiersFor(items: readonly OwnedItem[], base: Modifiers = empt
 
 export type ChestKind = 'holz' | 'gold';
 
-export const CHEST_NAMES: Record<ChestKind, string> = { holz: 'Holzkiste', gold: 'Goldkiste' };
+export const chestName = (kind: ChestKind): string => t(`chest.${kind}`);
 
 /** Grundchance, dass ein normaler Gegner eine Kiste fallen lässt. */
 export const CHEST_CHANCE = 0.02;

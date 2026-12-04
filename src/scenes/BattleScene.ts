@@ -1,24 +1,27 @@
 import Phaser from 'phaser';
-import { FAMILY_COLORS, FAMILY_NAMES, TIER_COLORS, allyById, tierOdds } from '../game/allies';
+import { FAMILY_COLORS, TIER_COLORS, allyById, allyName, allyText, familyName, tierOdds } from '../game/allies';
 import { Battle, TURRET, type CombatEvent, type EnemyState } from '../game/combat';
-import { heroById, type Hero } from '../game/heroes';
+import { heroById, heroText, perkName, perkText, type Hero } from '../game/heroes';
+import { t } from '../game/i18n';
+import { weaponLines, weaponName, weaponType, SELL_WEAPON_GLUT } from '../game/weapons';
 import {
   BACKPACK_SIZE,
-  CHEST_NAMES,
   RARITY_COLORS,
-  RARITY_NAMES,
   SELL_ITEM_GLUT,
+  chestName,
   itemById,
+  itemName,
   itemText,
+  rarityName,
   type ChestKind,
   type OwnedItem,
 } from '../game/items';
 import { FIELD, FIRE, FOREST_EDGE, type Point } from '../game/map';
-import { BENCH_SIZE, EXP_BUY_AMOUNT, EXP_BUY_COST, MAX_LEVEL, Run, SKIP_CHEST_GLUT, type Unit } from '../game/run';
+import { BENCH_SIZE, EXP_BUY_AMOUNT, EXP_BUY_COST, MAX_LEVEL, Run, SKIP_CHEST_GLUT, type Loot, type Unit } from '../game/run';
 import { LEVEL_RANGE, auraRadius, specialCooldown, type UnitLevel } from '../game/stats';
 import { TRAITS, traitBonus, traitChipText, traitDescription } from '../game/traits';
 import { TOTAL_WAVES, WAVE_SECONDS, bossFor } from '../game/waves';
-import { ENEMIES } from '../game/enemies';
+import { enemyName } from '../game/enemies';
 import { applyRunResult, loadMeta, metaModifiers, saveMeta, type MetaState, type RunResultSummary } from '../game/meta';
 import { browserStore } from './storage';
 import { music } from '../audio/music';
@@ -113,6 +116,7 @@ export class BattleScene extends Phaser.Scene {
   private expText!: Phaser.GameObjects.Text;
   private traitViews: { title: Phaser.GameObjects.Text; effect: Phaser.GameObjects.Text; bg: RoundRect }[] = [];
   private backpackViews: Phaser.GameObjects.Container[] = [];
+  private weaponSlot!: Phaser.GameObjects.Container;
   private hint!: Phaser.GameObjects.Text;
   private fireFlames: (Phaser.GameObjects.Arc | Phaser.GameObjects.Image)[] = [];
 
@@ -135,7 +139,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   init(data: { heroId?: string }): void {
-    this.hero = heroById(data.heroId ?? 'ritterin');
+    this.hero = heroById(data.heroId ?? 'waldlaeuferin');
     // Rundenübergreifender Fortschritt: Heldenstufe, Talente und Werkstatt machen den Start stärker.
     this.meta = loadMeta(browserStore());
     this.run = new Run(this.hero.id, Math.random, { base: metaModifiers(this.meta, this.hero.id) });
@@ -214,7 +218,7 @@ export class BattleScene extends Phaser.Scene {
       const fog = this.add.ellipse(i * 170, FOREST_EDGE - 10, 260, 50, 0x9fb4d8, 0.12);
       this.tweens.add({ targets: fog, x: fog.x + 80, alpha: 0.04, duration: 3000 + i * 500, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
     }
-    text(this, width / 2, FOREST_EDGE - 14, 'Hier kommen sie aus dem Wald', 16, '#7f8fb8').setOrigin(0.5).setAlpha(0.8);
+    text(this, width / 2, FOREST_EDGE - 14, t('hud.forest'), 16, '#7f8fb8').setOrigin(0.5).setAlpha(0.8);
 
     // Hindernisse (Steine): Gegner laufen außen herum.
     for (const o of this.run.layout.obstacles) {
@@ -278,7 +282,7 @@ export class BattleScene extends Phaser.Scene {
     this.heroSpriteImg = sprite;
     const parts: Phaser.GameObjects.GameObject[] = sprite
       ? [sprite]
-      : [this.add.circle(0, 0, 30, this.hero.color).setStrokeStyle(5, 0xffffff), text(this, 0, 0, this.hero.name[0], 30, '#1d2440', true).setOrigin(0.5)];
+      : [this.add.circle(0, 0, 30, this.hero.color).setStrokeStyle(5, 0xffffff), text(this, 0, 0, heroText(this.hero, 'name')[0], 30, '#1d2440', true).setOrigin(0.5)];
     this.heroBody = this.add.container(0, 0, parts);
     this.heroView = this.add.container(start.x, start.y, [base, this.heroBody]).setDepth(5);
     this.heroTarget.set(start.x, start.y);
@@ -302,12 +306,15 @@ export class BattleScene extends Phaser.Scene {
     // Antippen: zeigt, wie selten die Karten im Laden auf diesem Level sind
     this.hudLevel.setInteractive({ useHandCursor: true }).on('pointerdown', () => {
       const [a, b, c] = tierOdds(this.run.level);
-      this.setHint(`Laden auf Level ${this.run.level}: ◆ ${a} %  ·  ◆◆ ${b} %  ·  ◆◆◆ ${c} %\nHöheres Level = seltenere, stärkere Verbündete.`);
+      this.setHint(t('hud.odds', { level: this.run.level, a, b, c }));
     });
     roundRect(this, 130, 75, 170, 22, 0x232a4a, 1, 11).setBoxOrigin(0, 0.5).setStroke(2, 0x9dffb0).setDepth(10);
     this.expFill = roundRect(this, 131, 75, 0, 18, GREEN, 1, 9).setBoxOrigin(0, 0.5).setDepth(10);
     this.expText = text(this, 215, 75, '', 16, '#ffffff', true).setOrigin(0.5).setDepth(11);
     this.hudTeam = text(this, 312, 62, '', 24, '#ffffff', true).setDepth(10);
+
+    // Waffe des Helden (antippen = Werte ansehen)
+    this.weaponSlot = this.add.container(440, 36).setDepth(10);
 
     // Rucksack: 6 Plätze für Gegenstände, rechts
     for (let i = 0; i < BACKPACK_SIZE; i++) {
@@ -320,7 +327,7 @@ export class BattleScene extends Phaser.Scene {
       const chip = roundRect(this, x, 129, 228, 38, 0x232a4a, 1, 12).setBoxOrigin(0, 0.5).setStroke(2, FAMILY_COLORS[trait.family]).setDepth(10);
       const title = text(this, x + 8, 112, '', 15, '#ffffff', true).setDepth(11);
       const effect = text(this, x + 8, 129, '', 14, '#c9d2f5').setDepth(11);
-      chip.makeInteractive().on('pointerdown', () => this.setHint(`${FAMILY_NAMES[trait.family]}: ${traitDescription(trait)}.\nZählt nur Verbündete auf der Wiese.`));
+      chip.makeInteractive().on('pointerdown', () => this.setHint(t('hud.familyHint', { family: familyName(trait.family), text: traitDescription(trait) })));
       this.traitViews.push({ title, effect, bg: chip });
     });
 
@@ -339,18 +346,18 @@ export class BattleScene extends Phaser.Scene {
     for (let i = 0; i < BENCH_SIZE; i++) {
       this.benchSlots.push(roundRect(this, benchX(i), BENCH_Y, BENCH_W, BENCH_H, 0x2c3560, 0.6, 18).setStroke(3, 0x4a5590).setDepth(1));
     }
-    for (let i = 0; i < BENCH_SIZE; i++) text(this, benchX(i), BENCH_Y, 'Bank', 16, '#4a5590', true).setOrigin(0.5).setDepth(1);
+    for (let i = 0; i < BENCH_SIZE; i++) text(this, benchX(i), BENCH_Y, t('hud.bench'), 16, '#4a5590', true).setOrigin(0.5).setDepth(1);
   }
 
   private createCampPanel(): void {
     this.campPanel = this.add.container(0, 0).setDepth(8);
     this.campPanel.add(this.add.rectangle(360, (SHOP_TOP + 1280) / 2, 720, 1280 - SHOP_TOP, 0x151a30));
     this.rerollBtn = button(this, SIDE_X, 1126, SIDE_W, 62, '', 0x5b6aa8, () => this.onReroll(), 22);
-    this.expBtn = button(this, SIDE_X, 1190, SIDE_W, 58, `EXP +${EXP_BUY_AMOUNT}  (${EXP_BUY_COST} Glut)`, GREEN, () => this.onBuyExp(), 21);
-    this.startBtn = button(this, SIDE_X, 1250, SIDE_W, 52, 'Los!', 0xe0763a, () => this.startWave(), 28);
+    this.expBtn = button(this, SIDE_X, 1190, SIDE_W, 58, t('shop.exp', { n: EXP_BUY_AMOUNT, cost: EXP_BUY_COST }), GREEN, () => this.onBuyExp(), 21);
+    this.startBtn = button(this, SIDE_X, 1250, SIDE_W, 52, t('shop.go'), 0xe0763a, () => this.startWave(), 28);
     // Gut sichtbares „GRATIS“-Schild am Würfel-Knopf
     const badgeBg = roundRect(this, 0, 0, 92, 30, 0xffcf6e, 1, 15).setStroke(3, 0xffffff);
-    const badgeText = text(this, 0, 0, 'GRATIS', 18, '#1d2440', true).setOrigin(0.5);
+    const badgeText = text(this, 0, 0, t('shop.free'), 18, '#1d2440', true).setOrigin(0.5);
     this.freeBadge = this.add.container(SIDE_X + 70, 1094, [badgeBg, badgeText]).setAngle(8);
     this.campPanel.add([this.rerollBtn.container, this.expBtn.container, this.startBtn.container, this.freeBadge]);
 
@@ -364,7 +371,7 @@ export class BattleScene extends Phaser.Scene {
     this.wavePanel = this.add.container(0, 0).setDepth(8);
     this.wavePanel.add(this.add.rectangle(360, (SHOP_TOP + 1280) / 2, 720, 1280 - SHOP_TOP, 0x151a30));
     this.specialFill = roundRect(this, 360 - 210, 1185, 420, 110, 0xffffff, 0.25, 26).setBoxOrigin(0, 0.5);
-    this.specialBtn = button(this, 360, 1185, 420, 110, this.hero.special.name, this.hero.color, () => this.useSpecial(), 36);
+    this.specialBtn = button(this, 360, 1185, 420, 110, heroText(this.hero, 'special'), this.hero.color, () => this.useSpecial(), 36);
     this.wavePanel.add([this.specialBtn.container, this.specialFill]);
   }
 
@@ -436,7 +443,7 @@ export class BattleScene extends Phaser.Scene {
     const lock = this.lockAt(pt);
     if (lock !== null) {
       const locked = this.run.toggleLock(lock);
-      this.setHint(locked ? 'Gesperrt: Diese Karte bleibt beim Neu-Würfeln und nach der Welle liegen.' : 'Entsperrt.');
+      this.setHint(locked ? t('hint.locked') : t('hint.unlocked'));
       this.refreshShop();
       this.drag = null;
       return;
@@ -552,8 +559,8 @@ export class BattleScene extends Phaser.Scene {
 
   private placeHint(check: 'team-voll' | 'kein-platz'): string {
     return check === 'team-voll'
-      ? `Team voll (${this.run.board.length}/${this.run.teamSize}). Steig ein Level auf oder tausche mit einer Einheit auf der Wiese.`
-      : 'Hier ist kein Platz: nicht an den Waldrand, nicht auf Steine, nicht ins Feuer, nicht zu dicht an andere.';
+      ? t('hint.teamFull', { n: this.run.board.length, max: this.run.teamSize })
+      : t('hint.noRoom');
   }
 
   private startDrag(d: Drag): void {
@@ -561,16 +568,16 @@ export class BattleScene extends Phaser.Scene {
     if (d.kind === 'card') {
       const ally = allyById(this.run.shop[d.index]!);
       this.makeGhost(ally.id, 1);
-      this.setHint(this.run.wouldMerge(d.index) ? 'Loslassen zum Verschmelzen!' : 'Auf die Wiese oder die Bank ziehen. Sonstwo loslassen = abbrechen.');
+      this.setHint(this.run.wouldMerge(d.index) ? t('hint.dropMerge') : t('hint.dragCard'));
     } else if (d.kind === 'unit') {
       const unit = this.run.findUnit(d.uid)!;
       this.makeGhost(unit.allyId, unit.level);
       this.allyViews.get(d.uid)?.view.setAlpha(0.3);
       const bi = this.run.bench.findIndex((u) => u?.uid === d.uid);
       if (bi >= 0) this.benchViews[bi]?.setAlpha(0.3);
-      this.sellText.setText(`Hier loslassen = verkaufen (+${this.run.sellValue(d.uid)} Glut)`);
+      this.sellText.setText(t('hint.sellHere', { n: this.run.sellValue(d.uid) }));
       this.sellZone.setVisible(true).setAlpha(0.8);
-      this.setHint('Auf die Wiese stellen, auf die Bank legen oder unten verkaufen.');
+      this.setHint(t('hint.dragUnit'));
     }
   }
 
@@ -586,10 +593,10 @@ export class BattleScene extends Phaser.Scene {
     if (this.benchAt(pt) !== null) return this.buyCard(index, null);
     if (this.inField(pt)) {
       const check = this.placeCheck(-1, drop);
-      if (check === 'kein-platz') return this.setHint(`${this.placeHint(check)} Es wurde nichts bezahlt.`);
+      if (check === 'kein-platz') return this.setHint(this.placeHint(check));
       return this.buyCard(index, check === 'ok' ? drop : null, check === 'team-voll');
     }
-    this.setHint('Abgebrochen. Es wurde nichts bezahlt.');
+    this.setHint(t('hint.cancelled'));
   }
 
   private dropUnit(uid: number, pt: Point, drop: Point): void {
@@ -615,7 +622,7 @@ export class BattleScene extends Phaser.Scene {
 
   private tapCard(index: number): void {
     if (!this.run.canAfford(index)) {
-      this.setHint('Nicht genug Glut!');
+      this.setHint(t('hint.notEnough'));
       return;
     }
     this.selected = null;
@@ -629,9 +636,8 @@ export class BattleScene extends Phaser.Scene {
     } else {
       this.selected = uid;
       const unit = this.run.findUnit(uid)!;
-      const ally = allyById(unit.allyId);
-      const where = this.run.isOnBoard(uid) ? 'Tippe auf die Wiese zum Umstellen oder auf einen Bankplatz.' : 'Tippe auf die Wiese, um ihn aufzustellen.';
-      this.setHint(`${ally.name} ${'★'.repeat(unit.level)}: ${ally.text}\n${where}`);
+      const where = this.run.isOnBoard(uid) ? t('hint.tapMove') : t('hint.tapPlace');
+      this.setHint(`${allyName(unit.allyId)} ${'★'.repeat(unit.level)}: ${allyText(unit.allyId)}\n${where}`);
     }
     this.refreshAll();
   }
@@ -640,16 +646,16 @@ export class BattleScene extends Phaser.Scene {
   private buyCard(index: number, spot: Point | null, teamFull = false): void {
     const result = this.run.buy(index);
     if (!result.ok) {
-      this.setHint(result.reason === 'zu-teuer' ? 'Nicht genug Glut!' : 'Die Bank ist voll! Verkaufe etwas oder stelle Einheiten auf die Wiese.');
+      this.setHint(result.reason === 'zu-teuer' ? t('hint.notEnough') : t('hint.benchFull'));
       return;
     }
     let msg = '';
     if (result.merged) {
-      msg = `${'★'.repeat(result.merged)} Verschmolzen: ${allyById(this.run.findUnit(result.uid)!.allyId).name} ist jetzt Stufe ${result.merged}!`;
+      msg = t('hint.merged', { stars: '★'.repeat(result.merged), name: allyName(this.run.findUnit(result.uid)!.allyId), n: result.merged });
     } else if (spot) {
       this.run.place(result.uid, spot);
     } else if (teamFull) {
-      msg = `Team voll (${this.run.board.length}/${this.run.teamSize}), er wartet auf der Bank. Mehr Platz gibt es mit dem nächsten Level.`;
+      msg = t('hint.waitsOnBench', { n: this.run.board.length, max: this.run.teamSize });
     }
     this.refreshAll();
     const v = this.allyViews.get(result.uid)?.view ?? this.benchViews[this.run.bench.findIndex((u) => u?.uid === result.uid)];
@@ -660,7 +666,7 @@ export class BattleScene extends Phaser.Scene {
 
   private sellUnit(uid: number): void {
     const value = this.run.sell(uid);
-    this.setHint(`Verkauft: +${value} Glut`);
+    this.setHint(t('hint.sold', { n: value }));
   }
 
   private onReroll(): void {
@@ -668,15 +674,15 @@ export class BattleScene extends Phaser.Scene {
     if (this.run.reroll()) {
       this.refreshAll();
     } else {
-      this.setHint('Nicht genug Glut zum Neu-Würfeln.');
+      this.setHint(t('hint.noReroll'));
     }
   }
 
   private onBuyExp(): void {
     if (this.phase !== 'camp') return;
-    if (this.run.level >= MAX_LEVEL) return this.setHint('Höchstes Level erreicht!');
+    if (this.run.level >= MAX_LEVEL) return this.setHint(t('hint.maxLevel'));
     const ups = this.run.buyExp();
-    if (ups < 0) return this.setHint('Nicht genug Glut für EXP.');
+    if (ups < 0) return this.setHint(t('hint.noExp'));
     this.refreshAll();
     if (ups > 0) {
       this.setHint('');
@@ -685,10 +691,10 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private levelUpToast(): void {
-    const t = text(this, 360, 520, `Level ${this.run.level}!\nTeam: ${this.run.teamSize} Verbündete`, 48, '#9dffb0', true).setOrigin(0.5).setDepth(35);
-    t.setShadow(0, 3, '#000000', 6, false, true);
-    this.tweens.add({ targets: t, scale: { from: 0.4, to: 1 }, duration: 350, ease: 'Back.out' });
-    this.tweens.add({ targets: t, alpha: 0, y: 460, delay: 1300, duration: 500, onComplete: () => t.destroy() });
+    const toast = text(this, 360, 520, t('hint.levelUp', { n: this.run.level, team: this.run.teamSize }), 48, '#9dffb0', true).setOrigin(0.5).setDepth(35);
+    toast.setShadow(0, 3, '#000000', 6, false, true);
+    this.tweens.add({ targets: toast, scale: { from: 0.4, to: 1 }, duration: 350, ease: 'Back.out' });
+    this.tweens.add({ targets: toast, alpha: 0, y: 460, delay: 1300, duration: 500, onComplete: () => toast.destroy() });
   }
 
   // ---------- Lager-Phase ----------
@@ -700,7 +706,7 @@ export class BattleScene extends Phaser.Scene {
     this.wavePanel.setVisible(false);
     this.refreshAll();
     if (this.run.wave === 0) {
-      this.setHint('Tippe eine Karte = kaufen (kommt auf die Bank).\nZiehe ihn von der Bank auf die Wiese. 3 gleiche = Stufe 2!\nDie Gegner kommen von oben aus dem Wald zum Feuer.');
+      this.setHint(t('hint.start'));
     }
     if (this.run.chests.length > 0) this.showChest();
   }
@@ -718,7 +724,7 @@ export class BattleScene extends Phaser.Scene {
       const card = this.add.container(cardX(i), CARD_Y);
       if (allyId === null) {
         card.add(roundRect(this, 0, 0, CARD_W, CARD_H, 0x232a4a, 1, 20).setStroke(3, 0x3a4470));
-        card.add(text(this, 0, 0, 'gekauft', 22, '#6d78a8').setOrigin(0.5));
+        card.add(text(this, 0, 0, t('shop.bought'), 22, '#6d78a8').setOrigin(0.5));
       } else {
         const ally = allyById(allyId);
         const affordable = this.run.canAfford(i);
@@ -728,13 +734,13 @@ export class BattleScene extends Phaser.Scene {
         const border = merge ? 0xffcf6e : locked ? ICE : FAMILY_COLORS[ally.family];
         card.add(roundRect(this, 0, 0, CARD_W, CARD_H, merge ? 0x4a4020 : locked ? 0x24405a : 0x2c3560, 1, 20).setStroke(merge || locked ? 6 : 4, border));
         card.add(this.allyToken(allyId, 1, false).setPosition(0, -46).setScale(0.8));
-        card.add(text(this, 0, -6, ally.name, 18, '#ffffff', true).setOrigin(0.5).setWordWrapWidth(CARD_W - 8));
-        const sub = merge ? '★★ verschmilzt!' : owned > 0 ? `${FAMILY_NAMES[ally.family]} · ${owned}/3` : FAMILY_NAMES[ally.family];
+        card.add(text(this, 0, -6, allyName(ally.id), 18, '#ffffff', true).setOrigin(0.5).setWordWrapWidth(CARD_W - 8));
+        const sub = merge ? t('shop.merges') : owned > 0 ? t('shop.owned', { family: familyName(ally.family), n: owned }) : familyName(ally.family);
         card.add(text(this, 0, 20, sub, 16, merge ? '#ffcf6e' : '#c9d2f5', merge).setOrigin(0.5));
         card.add(flame(this, -46, 58, 0.55));
         card.add(text(this, -32, 58, `${ally.cost}`, 24, affordable ? '#ffcf6e' : '#a05a5a', true).setOrigin(0, 0.5));
         // Wie viele Kopien noch im Beutel sind (begrenzt, wie bei Auto-Battlern)
-        card.add(text(this, CARD_W / 2 - 10, 60, `Beutel ${this.run.remainingCopies(allyId)}`, 14, '#8e98c8').setOrigin(1, 0.5));
+        card.add(text(this, CARD_W / 2 - 10, 60, t('shop.pool', { n: this.run.remainingCopies(allyId) }), 14, '#8e98c8').setOrigin(1, 0.5));
         // Seltenheit: 1 bis 3 Edelsteine oben links
         for (let t = 0; t < ally.tier; t++) {
           card.add(this.add.star(-CARD_W / 2 + 18 + t * 20, -CARD_H / 2 + 18, 4, 4, 9, TIER_COLORS[ally.tier]).setStrokeStyle(2, 0xffffff));
@@ -748,7 +754,7 @@ export class BattleScene extends Phaser.Scene {
 
     const cost = this.run.rerollCost();
     const free = cost === 0;
-    this.rerollBtn.setLabel(free ? 'Neu würfeln' : `Neu würfeln · ${cost} Glut`);
+    this.rerollBtn.setLabel(free ? t('shop.reroll') : t('shop.rerollCost', { n: cost }));
     this.rerollBtn.label.setFontSize(free ? 24 : 20);
     this.rerollBtn.setColor(free ? GREEN : 0x5b6aa8);
     this.rerollBtn.setEnabled(this.run.glut >= cost);
@@ -760,7 +766,7 @@ export class BattleScene extends Phaser.Scene {
       this.rerollPulse = null;
     }
     const maxed = this.run.level >= MAX_LEVEL;
-    this.expBtn.setLabel(maxed ? 'Höchstes Level' : `EXP +${EXP_BUY_AMOUNT}  (${EXP_BUY_COST} Glut)`);
+    this.expBtn.setLabel(maxed ? t('shop.maxLevel') : t('shop.exp', { n: EXP_BUY_AMOUNT, cost: EXP_BUY_COST }));
     this.expBtn.setEnabled(this.run.canBuyExp());
   }
 
@@ -857,15 +863,22 @@ export class BattleScene extends Phaser.Scene {
     return m;
   }
 
-  private itemCard(item: OwnedItem, x: number, y: number, w: number, h: number, onPick: () => void): Phaser.GameObjects.Container {
-    const def = itemById(item.itemId);
-    const color = RARITY_COLORS[item.rarity];
+  /** Eine Karte zum Antippen: Symbol links, Name, Seltenheit, Beschreibung. */
+  private lootCard(
+    look: { letter: string; name: string; rarity: OwnedItem['rarity']; desc: string },
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    onPick: () => void,
+  ): Phaser.GameObjects.Container {
+    const color = RARITY_COLORS[look.rarity];
     const bg = roundRect(this, 0, 0, w, h, 0x2c3560, 1, 22).setStroke(5, color);
     const icon = roundRect(this, -w / 2 + 50, 0, 64, 64, color, 1, 14).setStroke(3, 0xffffff);
-    const letter = text(this, -w / 2 + 50, 0, def.letter, 34, '#1d2440', true).setOrigin(0.5);
-    const name = text(this, -w / 2 + 100, -h / 2 + 14, def.name, 26, '#ffffff', true);
-    const rarity = text(this, w / 2 - 14, -h / 2 + 18, RARITY_NAMES[item.rarity], 18, Phaser.Display.Color.IntegerToColor(color).rgba, true).setOrigin(1, 0);
-    const desc = text(this, -w / 2 + 100, -h / 2 + 50, itemText(item), 21, '#dfe6ff').setWordWrapWidth(w - 120).setAlign('left');
+    const letter = text(this, -w / 2 + 50, 0, look.letter, 34, '#1d2440', true).setOrigin(0.5);
+    const name = text(this, -w / 2 + 100, -h / 2 + 14, look.name, 25, '#ffffff', true);
+    const rarity = text(this, w / 2 - 14, -h / 2 + 18, rarityName(look.rarity), 18, Phaser.Display.Color.IntegerToColor(color).rgba, true).setOrigin(1, 0);
+    const desc = text(this, -w / 2 + 100, -h / 2 + 50, look.desc, 20, '#dfe6ff').setWordWrapWidth(w - 120).setAlign('left');
     const c = this.add.container(x, y, [bg, icon, letter, name, rarity, desc]);
     bg.makeInteractive().on('pointerdown', () => {
       this.tweens.add({ targets: c, scale: 0.96, duration: 70, yoyo: true });
@@ -874,40 +887,57 @@ export class BattleScene extends Phaser.Scene {
     return c;
   }
 
-  private showChestChoices(kind: ChestKind, choices: OwnedItem[]): void {
-    const more = this.run.chests.length > 0 ? ` (noch ${this.run.chests.length} weitere)` : '';
-    const m = this.openModal(`${CHEST_NAMES[kind]}!`, `Wähle einen Gegenstand für deinen Rucksack${more}`);
-    choices.forEach((item, i) => {
-      m.add(this.itemCard(item, 360, 450 + i * 170, 640, 150, () => this.pickItem(kind, choices, item)));
+  private itemCard(item: OwnedItem, x: number, y: number, w: number, h: number, onPick: () => void): Phaser.GameObjects.Container {
+    const def = itemById(item.itemId);
+    return this.lootCard({ letter: def.letter, name: itemName(def.id), rarity: item.rarity, desc: itemText(item) }, x, y, w, h, onPick);
+  }
+
+  private lootLook(loot: Loot): { letter: string; name: string; rarity: OwnedItem['rarity']; desc: string } {
+    if (loot.item) {
+      const def = itemById(loot.item.itemId);
+      return { letter: def.letter, name: itemName(def.id), rarity: loot.item.rarity, desc: itemText(loot.item) };
+    }
+    const w = loot.weapon;
+    const [base, ...bonuses] = weaponLines(w);
+    let desc = `${base}\n${bonuses.join(' · ')}`;
+    if (this.run.weapon) desc += `\n${t('chest.weaponNew', { old: weaponName(this.run.weapon), n: SELL_WEAPON_GLUT[this.run.weapon.rarity] })}`;
+    return { letter: weaponType(w.typeId).letter, name: `${t('hud.weapon')}: ${weaponName(w)}`, rarity: w.rarity, desc };
+  }
+
+  private showChestChoices(kind: ChestKind, choices: Loot[]): void {
+    const more = this.run.chests.length > 0 ? t('chest.more', { n: this.run.chests.length }) : '';
+    const m = this.openModal(t('chest.title', { name: chestName(kind) }), t('chest.pick') + more);
+    choices.forEach((loot, i) => {
+      m.add(this.lootCard(this.lootLook(loot), 360, 450 + i * 175, 660, 160, () => this.pickLoot(kind, choices, loot)));
     });
-    m.add(button(this, 360, 980, 360, 80, `Überspringen (+${SKIP_CHEST_GLUT} Glut)`, 0x5b6aa8, () => {
+    m.add(button(this, 360, 990, 360, 80, t('chest.skip', { n: SKIP_CHEST_GLUT }), 0x5b6aa8, () => {
       this.run.glut += SKIP_CHEST_GLUT;
       this.closeModal();
       this.showChest();
     }, 26).container);
   }
 
-  private pickItem(kind: ChestKind, choices: OwnedItem[], item: OwnedItem): void {
-    if (!this.run.backpackFull()) {
-      this.run.takeItem(item);
+  private pickLoot(kind: ChestKind, choices: Loot[], loot: Loot): void {
+    if (loot.weapon || !this.run.backpackFull()) {
+      this.run.takeLoot(loot);
       this.closeModal();
       this.afterItemChange();
       this.showChest();
       return;
     }
     // Rucksack voll: einen alten Gegenstand austauschen
-    const m = this.openModal('Rucksack voll', `Tippe auf den Gegenstand, der raus soll (er wird für Glut verkauft).`);
+    const m = this.openModal(t('chest.full'), t('chest.fullHint'));
     this.run.items.forEach((owned, i) => {
       m.add(
         this.itemCard(owned, 360, 420 + i * 112, 640, 100, () => {
-          this.run.takeItem(item, i);
+          this.run.takeLoot(loot, i);
           this.closeModal();
           this.afterItemChange();
           this.showChest();
         }).add(text(this, 300, 30, `+${SELL_ITEM_GLUT[owned.rarity]}`, 22, '#ffcf6e', true).setOrigin(1, 0.5)),
       );
     });
-    m.add(button(this, 360, 1130, 300, 80, 'Zurück', 0x5b6aa8, () => this.showChestChoices(kind, choices), 28).container);
+    m.add(button(this, 360, 1130, 300, 80, t('common.back'), 0x5b6aa8, () => this.showChestChoices(kind, choices), 28).container);
   }
 
   private afterItemChange(): void {
@@ -932,9 +962,9 @@ export class BattleScene extends Phaser.Scene {
     this.refreshTimer();
     const boss = bossFor(wave);
     if (boss) {
-      this.setHint(`Boss-Welle: ${ENEMIES[boss].name} kommt!\nBesiege ihn, sonst endet die Welle nicht.`);
+      this.setHint(t('hint.bossWave', { name: enemyName(boss) }));
     } else {
-      this.setHint(`Welle ${wave}! Halte ${WAVE_SECONDS} Sekunden durch!`);
+      this.setHint(t('hint.wave', { n: wave, s: WAVE_SECONDS }));
     }
     this.time.delayedCall(1800, () => this.phase === 'wave' && this.setHint(''));
   }
@@ -963,10 +993,10 @@ export class BattleScene extends Phaser.Scene {
     const left = this.battle.timeLeft;
     this.timerBar.setBoxSize(416 * (left / WAVE_SECONDS), 24);
     if (left <= 0 && this.battle.bossAlive) {
-      this.timerText.setText('Besiege den Boss!');
+      this.timerText.setText(t('hud.beatBoss'));
       this.timerBar.setFill(0xe0763a);
     } else {
-      this.timerText.setText(`Noch ${Math.ceil(left)} Sekunden`);
+      this.timerText.setText(t('hud.timeLeft', { n: Math.ceil(left) }));
       this.timerBar.setFill(left < 5 ? 0x9dffb0 : 0xffa040);
     }
   }
@@ -1012,14 +1042,14 @@ export class BattleScene extends Phaser.Scene {
           if (ev.kind === 'special') {
             this.tweens.add({ targets: this.heroBody, scale: 1.35, duration: 120, yoyo: true, ease: 'Sine.out' });
             if (ev.healed > 0) {
-              this.floatText(FIRE.x, FIRE.y - 80, `Feuer +${ev.healed}`, '#9dffb0');
+              this.floatText(FIRE.x, FIRE.y - 80, t('fight.fireHeal', { n: ev.healed }), '#9dffb0');
               this.refreshHud();
             }
           }
           break;
         }
         case 'popped':
-          if (ev.enemy.type.boss) this.floatText(ev.enemy.x, ev.enemy.y - 20, `${ev.enemy.type.name} schläft ein! +${ev.glut}`, '#ffcf6e');
+          if (ev.enemy.type.boss) this.floatText(ev.enemy.x, ev.enemy.y - 20, t('fight.bossAsleep', { name: enemyName(ev.enemy.type.id), n: ev.glut }), '#ffcf6e');
           else if (ev.glut > 0) this.floatText(ev.enemy.x, ev.enemy.y - 20, `+${ev.glut}`, '#ffcf6e');
           this.sparks(ev.enemy.x, ev.enemy.y, ev.enemy.type.boss ? 16 : 6);
           this.removeEnemyView(ev.enemy.id);
@@ -1043,7 +1073,7 @@ export class BattleScene extends Phaser.Scene {
           this.tweens.add({ targets: puff, radius: 22, alpha: 0, duration: 350, onComplete: () => puff.destroy() });
           this.cameras.main.shake(80, 0.003);
           this.fireFlames.forEach((f) => this.tweens.add({ targets: f, alpha: 0.4, duration: 100, yoyo: true }));
-          if (ev.revived) this.floatText(FIRE.x, FIRE.y - 80, 'Das Feuer flammt wieder auf!', '#ffcf6e');
+          if (ev.revived) this.floatText(FIRE.x, FIRE.y - 80, t('fight.revived'), '#ffcf6e');
           this.refreshHud();
           break;
         }
@@ -1126,7 +1156,7 @@ export class BattleScene extends Phaser.Scene {
     const hpBar = this.add.rectangle(-size, -top - 10, size * 2, 6, e.type.boss ? 0xffb627 : 0x8cff8c).setOrigin(0, 0.5);
     const zzz = text(this, size, -top - 20, 'Zzz', 20, '#bfe3ff', true).setVisible(false);
     parts.push(barBg, hpBar, zzz);
-    if (e.type.boss) parts.push(text(this, 0, -top - 34, e.type.name, 20, '#ffcf6e', true).setOrigin(0.5));
+    if (e.type.boss) parts.push(text(this, 0, -top - 34, enemyName(e.type.id), 20, '#ffcf6e', true).setOrigin(0.5));
     if (e.type.armor > 0) parts.push(this.add.circle(0, 0, top + 4, 0xffffff, 0).setStrokeStyle(3, 0xc0c8d8, 0.8));
     const view = this.add.container(e.x, e.y, parts).setDepth(e.type.boss ? 5 : 4);
     // Watscheln: hin und her kippen und leicht hüpfen, jeder in seinem eigenen Takt
@@ -1184,7 +1214,8 @@ export class BattleScene extends Phaser.Scene {
     const left = Math.max(0, this.specialReadyAt - this.time.now);
     const ready = left === 0;
     this.specialBtn.setEnabled(ready);
-    this.specialBtn.setLabel(ready ? `${this.hero.special.name}!` : `${this.hero.special.name} (${Math.ceil(left / 1000)})`);
+    const special = heroText(this.hero, 'special');
+    this.specialBtn.setLabel(ready ? `${special}!` : `${special} (${Math.ceil(left / 1000)})`);
     this.specialFill.setBoxSize(420 * (1 - Math.min(1, left / total)), 110);
   }
 
@@ -1193,9 +1224,9 @@ export class BattleScene extends Phaser.Scene {
     this.timerBox.setVisible(false);
     const { reward, healed, income, interest, levelUps } = this.run.endWave();
     if (this.run.won) return this.gameOver(true);
-    let msg = `Welle geschafft! +${reward + income} Glut`;
-    if (interest > 0) msg += ` · Zinsen +${interest}`;
-    if (healed > 0) msg += ` · Feuer +${healed}`;
+    let msg = t('hint.waveDone', { n: reward + income });
+    if (interest > 0) msg += t('hint.interest', { n: interest });
+    if (healed > 0) msg += t('hint.healed', { n: healed });
     this.enterCamp();
     this.setHint(msg);
     if (levelUps > 0) this.levelUpToast();
@@ -1216,35 +1247,35 @@ export class BattleScene extends Phaser.Scene {
     const saved = saveMeta(browserStore(), this.meta);
     const { width, height } = this.scale;
     this.add.rectangle(width / 2, height / 2, width, height, 0x0b0e1c, 0.82).setDepth(50).setInteractive();
-    text(this, width / 2, 300, won ? 'Die Nacht ist vorbei!' : 'Das Feuer ist aus …', 50, won ? '#ffcf6e' : '#c9d2f5', true).setOrigin(0.5).setDepth(51);
-    text(this, width / 2, 370, won ? `Dein Lager hat alle ${TOTAL_WAVES} Wellen überstanden.` : `Du hast ${this.run.wave} von ${TOTAL_WAVES} Wellen geschafft.`, 28, '#ffffff').setOrigin(0.5).setDepth(51);
+    text(this, width / 2, 300, won ? t('over.won') : t('over.lost'), 50, won ? '#ffcf6e' : '#c9d2f5', true).setOrigin(0.5).setDepth(51);
+    text(this, width / 2, 370, won ? t('over.wonText', { n: TOTAL_WAVES }) : t('over.lostText', { n: this.run.wave, total: TOTAL_WAVES }), 28, '#ffffff').setOrigin(0.5).setDepth(51);
     this.showRewards(result, saved);
-    button(this, width / 2, 1020, 320, 90, 'Weiter', 0xe0763a, () => this.scene.start('Menu'), 34).container.setDepth(51);
+    button(this, width / 2, 1020, 320, 90, t('over.continue'), 0xe0763a, () => this.scene.start('Menu'), 34).container.setDepth(51);
   }
 
   /** Belohnungen nach der Runde: Mondsteine, Helden-EXP, neue Heldenstufe und Talente. */
   private showRewards(result: RunResultSummary, saved: boolean): void {
     const panel = this.add.container(360, 0).setDepth(51);
     panel.add(roundRect(this, 0, 610, 620, 380, 0x2c3560, 1, 26).setStroke(4, 0xffcf6e));
-    panel.add(text(this, 0, 450, 'Belohnung', 30, '#ffcf6e', true).setOrigin(0.5));
+    panel.add(text(this, 0, 450, t('over.reward'), 30, '#ffcf6e', true).setOrigin(0.5));
     const stone = this.add.star(-150, 510, 6, 9, 20, 0x9fd4ff).setStrokeStyle(3, 0xffffff);
-    panel.add([stone, text(this, -120, 510, `+${result.mondsteine} Mondsteine`, 28, '#bfe3ff', true).setOrigin(0, 0.5)]);
-    panel.add(text(this, 0, 565, `${this.hero.name}: +${result.heroExp} Helden-EXP`, 26, '#ffffff').setOrigin(0.5));
+    panel.add([stone, text(this, -120, 510, t('over.stones', { n: result.mondsteine }), 28, '#bfe3ff', true).setOrigin(0, 0.5)]);
+    panel.add(text(this, 0, 565, t('over.heroExp', { name: heroText(this.hero, 'name'), n: result.heroExp }), 26, '#ffffff').setOrigin(0.5));
     let y = 620;
     if (result.levelAfter > result.levelBefore) {
-      const up = text(this, 0, y, `Heldenstufe ${result.levelAfter} erreicht!`, 32, '#9dffb0', true).setOrigin(0.5);
+      const up = text(this, 0, y, t('over.levelUp', { n: result.levelAfter }), 32, '#9dffb0', true).setOrigin(0.5);
       panel.add(up);
       this.tweens.add({ targets: up, scale: { from: 0.5, to: 1 }, duration: 500, ease: 'Back.out' });
       y += 50;
       for (const perk of result.newPerks) {
-        panel.add(text(this, 0, y, `Neues Talent: ${perk.name}\n${perk.text}`, 22, '#ffe7a8').setOrigin(0.5).setWordWrapWidth(580));
+        panel.add(text(this, 0, y, t('over.newPerk', { name: perkName(this.hero, perk), text: perkText(this.hero, perk) }), 22, '#ffe7a8').setOrigin(0.5).setWordWrapWidth(580));
         y += 64;
       }
     } else {
-      panel.add(text(this, 0, y, `Heldenstufe ${result.levelAfter}`, 26, '#c9d2f5').setOrigin(0.5));
+      panel.add(text(this, 0, y, t('over.level', { n: result.levelAfter }), 26, '#c9d2f5').setOrigin(0.5));
       y += 50;
     }
-    if (!saved) panel.add(text(this, 0, 770, 'Hinweis: Dieser Browser kann den Fortschritt nicht speichern.', 18, '#ff9a8a').setOrigin(0.5));
+    if (!saved) panel.add(text(this, 0, 770, t('over.noSave'), 18, '#ff9a8a').setOrigin(0.5));
     this.tweens.add({ targets: stone, angle: 360, duration: 2400, repeat: -1 });
   }
 
@@ -1253,29 +1284,38 @@ export class BattleScene extends Phaser.Scene {
   private refreshHud(): void {
     const run = this.run;
     const waveNo = this.phase === 'wave' ? run.wave + 1 : run.wave;
-    this.hudWave.setText(`Welle ${waveNo}/${TOTAL_WAVES}`);
-    this.hudFire.setText(`Feuer ${run.fire}/${run.fireMax}`);
+    this.hudWave.setText(t('hud.wave', { n: waveNo, total: TOTAL_WAVES }));
+    this.hudFire.setText(t('hud.fire', { n: run.fire, max: run.fireMax }));
     const glut = `${run.glut}`;
     if (this.hudGlut.text !== glut) {
       this.hudGlut.setText(glut);
       this.tweens.add({ targets: this.glutBox, scale: 1.12, duration: 90, yoyo: true });
     }
 
-    this.hudLevel.setText(`Level ${run.level}`);
+    this.hudLevel.setText(t('hud.level', { n: run.level }));
     const maxed = run.level >= MAX_LEVEL;
     this.expFill.setBoxSize(maxed ? 168 : 168 * Math.min(1, run.exp / run.expNeeded), 18);
-    this.expText.setText(maxed ? 'max' : `EXP ${run.exp}/${run.expNeeded}`);
+    this.expText.setText(maxed ? t('common.max') : t('hud.exp', { n: run.exp, max: run.expNeeded }));
     const room = run.board.length < run.teamSize && run.bench.some((u) => u !== null);
-    this.hudTeam.setText(`Team ${run.board.length}/${run.teamSize}`).setColor(room && this.phase === 'camp' ? '#ffcf6e' : '#ffffff');
+    this.hudTeam.setText(t('hud.team', { n: run.board.length, max: run.teamSize })).setColor(room && this.phase === 'camp' ? '#ffcf6e' : '#ffffff');
 
     const counts = run.familyCounts();
     TRAITS.forEach((trait, i) => {
       const v = this.traitViews[i];
       const active = traitBonus(trait, counts) > 0;
-      v.title.setText(`${active ? '★ ' : ''}${FAMILY_NAMES[trait.family]} ${counts[trait.family]}`).setColor(active ? '#ffcf6e' : '#ffffff');
+      v.title.setText(`${active ? '★ ' : ''}${familyName(trait.family)} ${counts[trait.family]}`).setColor(active ? '#ffcf6e' : '#ffffff');
       v.effect.setText(traitChipText(trait, counts)).setColor(active ? '#ffe7a8' : '#8e98c8');
       v.bg.setFill(active ? 0x4a4020 : 0x232a4a);
     });
+
+    this.weaponSlot.removeAll(true);
+    const w = run.weapon;
+    const slot = roundRect(this, 0, 0, 46, 46, w ? RARITY_COLORS[w.rarity] : 0x232a4a, 1, 12).setStroke(3, w ? 0xffffff : 0x3a4470);
+    const symbol = w ? weaponType(w.typeId).letter : weaponType(this.hero.attack.weapon).letter;
+    this.weaponSlot.add([slot, text(this, 0, 0, symbol, 26, w ? '#1d2440' : '#6d78a8', true).setOrigin(0.5)]);
+    slot.makeInteractive().on('pointerdown', () =>
+      this.setHint(w ? `${weaponName(w)}\n${weaponLines(w).join(' · ')}` : t('hud.noWeapon')),
+    );
 
     this.backpackViews.forEach((c, i) => {
       c.removeAll(true);
@@ -1286,7 +1326,7 @@ export class BattleScene extends Phaser.Scene {
       }
       const sq = roundRect(this, 0, 0, 32, 32, RARITY_COLORS[owned.rarity], 1, 8).setStroke(2, 0xffffff);
       c.add([sq, text(this, 0, 0, itemById(owned.itemId).letter, 18, '#1d2440', true).setOrigin(0.5)]);
-      sq.makeInteractive().on('pointerdown', () => this.setHint(`${itemById(owned.itemId).name} (${RARITY_NAMES[owned.rarity]}): ${itemText(owned)}`));
+      sq.makeInteractive().on('pointerdown', () => this.setHint(`${itemName(owned.itemId)} (${rarityName(owned.rarity)}): ${itemText(owned)}`));
     });
   }
 

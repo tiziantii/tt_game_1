@@ -2,6 +2,18 @@ import Phaser from 'phaser';
 import { BattleScene } from './scenes/BattleScene';
 import { MenuScene } from './scenes/MenuScene';
 import { music } from './audio/music';
+import { DEFAULT_LANG, LANG_STORAGE_KEY, isLang, setLang, t } from './game/i18n';
+
+// Sprache: gespeicherte Wahl, sonst Englisch.
+let savedLang: string | null = null;
+try {
+  savedLang = window.localStorage.getItem(LANG_STORAGE_KEY);
+} catch {
+  savedLang = null;
+}
+setLang(isLang(savedLang) ? savedLang : DEFAULT_LANG);
+document.title = t('game.title');
+document.documentElement.lang = isLang(savedLang) ? savedLang : DEFAULT_LANG;
 
 // Startpunkt des Spiels. Hier wird nur eingestellt, WIE das Spiel läuft
 // (Größe, Skalierung fürs Handy). WAS passiert, steht in den Szenen.

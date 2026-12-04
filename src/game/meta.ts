@@ -1,4 +1,5 @@
-import { heroById, type Hero, type HeroPerk } from './heroes';
+import { HEROES, heroById, type Hero, type HeroPerk } from './heroes';
+import { pct, t } from './i18n';
 import { emptyModifiers, type Modifiers } from './items';
 import { BOSS_EVERY } from './waves';
 
@@ -25,11 +26,13 @@ export interface MetaState {
   heroes: Record<string, HeroProgress>;
   upgrades: Record<string, number>; // Werkstatt: id → Stufe
   ownedSkins: string[];
+  /** Freigeschaltete Helden (der Starter-Held mit Preis 0 ist immer dabei). */
+  unlockedHeroes: string[];
   stats: { runs: number; bestWave: number; wins: number };
 }
 
 export function emptyMeta(): MetaState {
-  return { version: META_VERSION, mondsteine: 0, heroes: {}, upgrades: {}, ownedSkins: [], stats: { runs: 0, bestWave: 0, wins: 0 } };
+  return { version: META_VERSION, mondsteine: 0, heroes: {}, upgrades: {}, ownedSkins: [], unlockedHeroes: [], stats: { runs: 0, bestWave: 0, wins: 0 } };
 }
 
 // ---------- Heldenstufe ----------
@@ -69,46 +72,40 @@ export function nextPerk(hero: Hero, level: number): HeroPerk | null {
   return hero.perks.find((p) => p.level > level) ?? null;
 }
 
+// ---------- Helden freischalten (mit Mondsteinen) ----------
+
+/** Hat man diesen Helden? Starter-Held immer; wer schon mit ihm gespielt hat, behält ihn. */
+export function isHeroUnlocked(meta: MetaState, heroId: string): boolean {
+  return heroById(heroId).price === 0 || meta.unlockedHeroes.includes(heroId) || heroExp(meta, heroId) > 0;
+}
+
+export function unlockHero(meta: MetaState, heroId: string): boolean {
+  const hero = heroById(heroId);
+  if (isHeroUnlocked(meta, heroId) || meta.mondsteine < hero.price) return false;
+  meta.mondsteine -= hero.price;
+  meta.unlockedHeroes.push(heroId);
+  return true;
+}
+
 // ---------- Werkstatt (mit Mondsteinen) ----------
 
 export interface Upgrade {
   id: string;
-  name: string;
   costs: readonly number[]; // Preis für Stufe 1, 2, 3 …
-  text(level: number): string;
+  /** Wert auf Stufe l, wie er im Text erscheint (Texte: upgrade.<id>.name / .text). */
+  shown(level: number): string;
   apply(m: Modifiers, level: number): void;
 }
 
 export const UPGRADES: readonly Upgrade[] = [
-  {
-    id: 'schleuder',
-    name: 'Funkenschleuder',
-    costs: [4, 8, 14, 22, 32],
-    text: (l) => `Das Lagerfeuer schießt ${l * 25} % stärker.`,
-    apply: (m, l) => (m.turretDamage += 0.25 * l),
-  },
-  {
-    id: 'steinring',
-    name: 'Steinring ums Feuer',
-    costs: [5, 10, 16, 24, 34],
-    text: (l) => `Das Feuer hält ${l * 2} mehr aus.`,
-    apply: (m, l) => (m.fireMax += 2 * l),
-  },
-  {
-    id: 'vorrat',
-    name: 'Glutvorrat',
-    costs: [12, 30],
-    text: (l) => `Jede Runde startet mit ${l} Glut mehr.`,
-    apply: (m, l) => (m.startGlut += l),
-  },
-  {
-    id: 'schatzkarte',
-    name: 'Schatzkarte',
-    costs: [8, 16, 28],
-    text: (l) => `Gegner lassen öfter Kisten fallen (+${l} %).`,
-    apply: (m, l) => (m.chestChance += 0.01 * l),
-  },
+  { id: 'schleuder', costs: [4, 8, 14, 22, 32], shown: (l) => pct(0.25 * l), apply: (m, l) => (m.turretDamage += 0.25 * l) },
+  { id: 'steinring', costs: [5, 10, 16, 24, 34], shown: (l) => String(2 * l), apply: (m, l) => (m.fireMax += 2 * l) },
+  { id: 'vorrat', costs: [12, 30], shown: (l) => String(l), apply: (m, l) => (m.startGlut += l) },
+  { id: 'schatzkarte', costs: [8, 16, 28], shown: (l) => pct(0.01 * l), apply: (m, l) => (m.chestChance += 0.01 * l) },
 ];
+
+export const upgradeName = (u: Upgrade): string => t(`upgrade.${u.id}.name`);
+export const upgradeText = (u: Upgrade, level: number): string => t(`upgrade.${u.id}.text`, { v: u.shown(level) });
 
 export function upgradeLevel(meta: MetaState, id: string): number {
   return meta.upgrades[id] ?? 0;
@@ -208,6 +205,9 @@ export function loadMeta(store: KeyValueStore | null): MetaState {
       if (l > 0) meta.upgrades[upgrade.id] = l;
     }
     meta.ownedSkins = Array.isArray(data.ownedSkins) ? data.ownedSkins.filter((s): s is string => typeof s === 'string') : [];
+    meta.unlockedHeroes = Array.isArray(data.unlockedHeroes)
+      ? data.unlockedHeroes.filter((s): s is string => typeof s === 'string' && HEROES.some((h) => h.id === s))
+      : [];
     meta.stats = { runs: num(data.stats?.runs), bestWave: num(data.stats?.bestWave), wins: num(data.stats?.wins) };
   } catch {
     return emptyMeta();

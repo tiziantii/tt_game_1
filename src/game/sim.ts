@@ -86,8 +86,12 @@ function shopPhase(run: Run, strategy: Strategy, rng: () => number): void {
   if (strategy === 'nichts') return;
   // Kisten öffnen
   for (let chest = run.openChest(); chest; chest = run.openChest()) {
-    const pick = strategy === 'clever' ? chest.choices[0] : chest.choices[Math.floor(rng() * chest.choices.length)];
-    run.takeItem(pick, 0);
+    // Clever nimmt eine Waffe, wenn der Held noch keine hat, sonst den ersten Gegenstand
+    const weapon = chest.choices.find((c) => c.weapon);
+    const pick = strategy === 'clever'
+      ? (weapon && !run.weapon ? weapon : chest.choices.find((c) => c.item) ?? chest.choices[0])
+      : chest.choices[Math.floor(rng() * chest.choices.length)];
+    run.takeLoot(pick, 0);
   }
   const owned = (id: string) => run.allUnits().filter((u) => u.allyId === id).length;
   for (let guard = 0; guard < 30; guard++) {

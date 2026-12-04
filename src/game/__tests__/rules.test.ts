@@ -39,8 +39,8 @@ describe('Familien-Boni (Traits)', () => {
   });
 
   it('zeigt den Effekt als Text an', () => {
-    expect(traitEffectText(menschen, countFamilies(['bogen']))).toContain('ab 2');
-    expect(traitEffectText(menschen, countFamilies(['bogen', 'speer']))).toContain('+20 %');
+    expect(traitEffectText(menschen, countFamilies(['bogen']))).toContain('from 2');
+    expect(traitEffectText(menschen, countFamilies(['bogen', 'speer']))).toContain('+20%');
   });
 });
 
