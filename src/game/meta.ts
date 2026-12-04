@@ -1,7 +1,9 @@
+import { ALLIES, ALLY_UNLOCK_PRICE, STARTER_ALLIES } from './allies';
 import { HEROES, heroById, type Hero, type HeroPerk } from './heroes';
 import { pct, t } from './i18n';
-import { emptyModifiers, type Modifiers } from './items';
-import { BOSS_EVERY } from './waves';
+import { RARITIES, emptyModifiers, type Modifiers } from './items';
+import { BOSS_EVERY, type NightLength } from './waves';
+import { WEAPON_TYPES, type OwnedWeapon } from './weapons';
 
 // Fortschritt über mehrere Runden hinweg (bleibt nach dem Spiel gespeichert).
 //
@@ -11,6 +13,12 @@ import { BOSS_EVERY } from './waves';
 //    Jede Stufe macht ihn etwas stärker, auf manchen Stufen lernt er ein Talent
 //    (siehe `perks` in heroes.ts).
 //  - Skins: Platz ist schon da (ownedSkins, skin pro Held), Inhalte folgen später.
+//  - Verbündete: Man startet mit 6 einfachen, die übrigen schaltet man mit Mondsteinen frei.
+//  - Waffenkammer: Bis zu 3 gefundene Waffen kann man aufheben und eine davon in die
+//    nächste Runde mitnehmen. Mitgenommen ist sie aus der Kammer weg, nach der Runde kann
+//    man sie (oder eine neue) wieder hineinlegen.
+//  - Schritt für Schritt: Manche Dinge zeigt das Spiel erst ab der 2. oder 3. Runde, und
+//    „Neu!“-Karten erscheinen nur einmal (`seen`).
 
 export const META_VERSION = 1;
 export const STORAGE_KEY = 'lagerfeuer-helden-fortschritt';
@@ -29,10 +37,89 @@ export interface MetaState {
   /** Freigeschaltete Helden (der Starter-Held mit Preis 0 ist immer dabei). */
   unlockedHeroes: string[];
   stats: { runs: number; bestWave: number; wins: number };
+  /** Zusätzlich freigeschaltete Verbündete (die Start-Verbündeten sind immer dabei). */
+  unlockedAllies: string[];
+  /** Waffenkammer: bis zu ARMORY_SIZE aufgehobene Waffen. */
+  armory: OwnedWeapon[];
+  /** Welche „Neu!“-Karten man schon gesehen hat (z. B. "enemy.brummer"). */
+  seen: string[];
+  /** Zuletzt gewählte Nachtlänge. */
+  night: NightLength;
 }
 
 export function emptyMeta(): MetaState {
-  return { version: META_VERSION, mondsteine: 0, heroes: {}, upgrades: {}, ownedSkins: [], unlockedHeroes: [], stats: { runs: 0, bestWave: 0, wins: 0 } };
+  return {
+    version: META_VERSION,
+    mondsteine: 0,
+    heroes: {},
+    upgrades: {},
+    ownedSkins: [],
+    unlockedHeroes: [],
+    stats: { runs: 0, bestWave: 0, wins: 0 },
+    unlockedAllies: [],
+    armory: [],
+    seen: [],
+    night: 'kurz',
+  };
+}
+
+// ---------- Schritt für Schritt freischalten ----------
+
+/** Ab dieser Runde (0 = die allererste) gibt es Zinsen auf gesparte Glut. */
+export const INTEREST_FROM_RUN = 2;
+/** Ab dieser Runde haben Laden-Karten ein Schloss zum Sperren. */
+export const LOCK_FROM_RUN = 1;
+
+export const interestUnlocked = (meta: MetaState): boolean => meta.stats.runs >= INTEREST_FROM_RUN;
+export const lockUnlocked = (meta: MetaState): boolean => meta.stats.runs >= LOCK_FROM_RUN;
+/** Die lange Nacht (20 Wellen) gibt es nach dem ersten Sieg. */
+export const longNightUnlocked = (meta: MetaState): boolean => meta.stats.wins > 0;
+export const nightFor = (meta: MetaState): NightLength => (longNightUnlocked(meta) ? meta.night : 'kurz');
+
+/** Zeigt eine „Neu!“-Karte nur beim ersten Mal. Gibt true zurück, wenn sie jetzt neu ist. */
+export function markSeen(meta: MetaState, key: string): boolean {
+  if (meta.seen.includes(key)) return false;
+  meta.seen.push(key);
+  return true;
+}
+
+// ---------- Verbündete freischalten ----------
+
+export function isAllyUnlocked(meta: MetaState, allyId: string): boolean {
+  return STARTER_ALLIES.includes(allyId) || meta.unlockedAllies.includes(allyId);
+}
+
+export function availableAllies(meta: MetaState): string[] {
+  return ALLIES.map((a) => a.id).filter((id) => isAllyUnlocked(meta, id));
+}
+
+export function unlockAlly(meta: MetaState, allyId: string): boolean {
+  const price = ALLY_UNLOCK_PRICE[allyId];
+  if (price === undefined || isAllyUnlocked(meta, allyId) || meta.mondsteine < price) return false;
+  meta.mondsteine -= price;
+  meta.unlockedAllies.push(allyId);
+  return true;
+}
+
+// ---------- Waffenkammer ----------
+
+export const ARMORY_SIZE = 3;
+
+/** Waffe in die Kammer legen. Ist sie voll, ersetzt sie die Waffe an Platz `replace`. */
+export function storeWeapon(meta: MetaState, weapon: OwnedWeapon, replace?: number): boolean {
+  if (meta.armory.length < ARMORY_SIZE) {
+    meta.armory.push(weapon);
+    return true;
+  }
+  if (replace === undefined || !meta.armory[replace]) return false;
+  meta.armory[replace] = weapon;
+  return true;
+}
+
+/** Waffe aus der Kammer nehmen (für die nächste Runde). */
+export function takeWeapon(meta: MetaState, index: number): OwnedWeapon | null {
+  const [weapon] = meta.armory.splice(index, 1);
+  return weapon ?? null;
 }
 
 // ---------- Heldenstufe ----------
@@ -209,10 +296,28 @@ export function loadMeta(store: KeyValueStore | null): MetaState {
       ? data.unlockedHeroes.filter((s): s is string => typeof s === 'string' && HEROES.some((h) => h.id === s))
       : [];
     meta.stats = { runs: num(data.stats?.runs), bestWave: num(data.stats?.bestWave), wins: num(data.stats?.wins) };
+    meta.unlockedAllies = Array.isArray(data.unlockedAllies)
+      ? data.unlockedAllies.filter((s): s is string => typeof s === 'string' && ALLIES.some((a) => a.id === s))
+      : [];
+    meta.armory = Array.isArray(data.armory) ? data.armory.filter(isWeapon).slice(0, ARMORY_SIZE) : [];
+    meta.seen = Array.isArray(data.seen) ? data.seen.filter((s): s is string => typeof s === 'string') : [];
+    meta.night = data.night === 'lang' ? 'lang' : 'kurz';
   } catch {
     return emptyMeta();
   }
   return meta;
+}
+
+/** Prüft, ob gespeicherte Daten wirklich eine Waffe sind (alte oder kaputte Daten werden ignoriert). */
+function isWeapon(w: unknown): w is OwnedWeapon {
+  const o = w as OwnedWeapon;
+  return (
+    !!o &&
+    WEAPON_TYPES.some((t) => t.id === o.typeId) &&
+    (RARITIES as readonly string[]).includes(o.rarity) &&
+    Array.isArray(o.bonuses) &&
+    o.bonuses.every((b) => typeof b?.stat === 'string' && typeof b?.value === 'number')
+  );
 }
 
 export function saveMeta(store: KeyValueStore | null, meta: MetaState): boolean {

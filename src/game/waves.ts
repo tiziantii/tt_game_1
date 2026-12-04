@@ -10,6 +10,14 @@ import type { Rng } from './rng';
 // Die Gegnerarten kommen aus der Auswahl der Runde (roster).
 
 export const TOTAL_WAVES = 20;
+/**
+ * Wie lang eine Nacht dauert. Neue Spieler starten mit der kurzen Nacht (10 Wellen, Bosse in 5 und 10).
+ * Die lange Nacht (20 Wellen) wird nach dem ersten Sieg freigeschaltet (siehe meta.ts).
+ */
+export type NightLength = 'kurz' | 'lang';
+export const NIGHT_WAVES: Record<NightLength, number> = { kurz: 10, lang: TOTAL_WAVES };
+/** Gegner-Zähigkeit je Nachtlänge (Balancing-Regler, siehe `npm run balance`). */
+export const NIGHT_ENEMY_HP: Record<NightLength, number> = { kurz: 1.2, lang: 1 };
 export const BOSS_EVERY = 5;
 /** Wie lange eine Welle dauert (Sekunden). Zum Ausprobieren einfach hier ändern. */
 export const WAVE_SECONDS = 30;

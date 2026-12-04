@@ -14,7 +14,7 @@ import { WEAPON_TYPES } from '../weapons';
 function dataKeys(): string[] {
   return [
     ...ALLIES.flatMap((a) => [`ally.${a.id}.name`, `ally.${a.id}.text`]),
-    ...Object.keys(ENEMIES).map((id) => `enemy.${id}.name`),
+    ...Object.keys(ENEMIES).flatMap((id) => [`enemy.${id}.name`, `enemy.${id}.text`]),
     ...HEROES.flatMap((h) => [
       ...['name', 'title', 'aura', 'auraText', 'special', 'specialText'].map((f) => `hero.${h.id}.${f}`),
       ...h.perks.flatMap((p) => [`perk.${h.id}.${p.id}.name`, `perk.${h.id}.${p.id}.text`]),

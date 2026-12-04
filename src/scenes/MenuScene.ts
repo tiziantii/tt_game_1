@@ -2,8 +2,12 @@ import Phaser from 'phaser';
 import { HEROES, heroText, perkName, perkText, type Hero } from '../game/heroes';
 import { LANG_STORAGE_KEY, getLang, pct, setLang, t } from '../game/i18n';
 import {
+  ARMORY_SIZE,
   HERO_DAMAGE_PER_LEVEL,
   UPGRADES,
+  isAllyUnlocked,
+  longNightUnlocked,
+  unlockAlly,
   buyUpgrade,
   heroExp,
   heroLevel,
@@ -18,7 +22,13 @@ import {
   upgradeText,
   type MetaState,
 } from '../game/meta';
-import { heroSprite, pixelSprite, preloadSprites } from './sprites';
+import { allySprite, heroSprite, pixelSprite, preloadSprites } from './sprites';
+import { ALLIES, ALLY_UNLOCK_PRICE, FAMILY_COLORS, allyName, allyText, familyName } from '../game/allies';
+import { RARITY_COLORS, rarityName } from '../game/items';
+import { weaponLines, weaponName, weaponType } from '../game/weapons';
+
+/** Beim allerersten Öffnen geht es direkt ins Spiel (nur einmal pro Sitzung, damit man danach ins Menü kommt). */
+let autoStarted = false;
 import { music } from '../audio/music';
 import { browserStore } from './storage';
 import { button, muteButton, roundRect, text } from './ui';
@@ -45,6 +55,14 @@ export class MenuScene extends Phaser.Scene {
   create(data: { open?: string } = {}): void {
     this.meta = loadMeta(browserStore());
     this.modal = null;
+    // Ganz neu? Dann ohne Menü sofort mit dem Start-Helden los. Das Menü kommt nach der ersten Runde.
+    if (!autoStarted && this.meta.stats.runs === 0 && !data.open) {
+      autoStarted = true;
+      const starter = HEROES.find((h) => h.price === 0) ?? HEROES[0];
+      this.scene.start('Battle', { heroId: starter.id });
+      return;
+    }
+    autoStarted = true;
     const { width, height } = this.scale;
     this.add.rectangle(width / 2, height / 2, width, height, 0x1d2440);
     music.play('camp');
@@ -70,10 +88,24 @@ export class MenuScene extends Phaser.Scene {
     const cardH = 262;
     HEROES.forEach((hero, i) => this.heroCard(hero, 258 + cardH / 2 + i * (cardH + 16), cardH));
 
-    button(this, width / 2, 1155, 440, 76, t('menu.workshop'), 0x5b6aa8, () => this.showWorkshop(), 32);
-    const best = this.meta.stats.bestWave;
-    text(this, width / 2, height - 40, best > 0 ? t('menu.best', { n: best }) : t('menu.footer'), 22, '#8f9bc8').setOrigin(0.5);
+    // Drei Knöpfe: Werkstatt, Verbündete freischalten, Waffenkammer ansehen
+    button(this, 135, 1150, 210, 72, t('menu.workshop'), 0x5b6aa8, () => this.showWorkshop(), 24);
+    button(this, 360, 1150, 210, 72, t('menu.allies'), 0x5b6aa8, () => this.showAllies(), 24);
+    button(this, 585, 1150, 210, 72, t('menu.armory'), 0x5b6aa8, () => this.showArmory(), 24);
+    if (longNightUnlocked(this.meta)) {
+      // Nach dem ersten Sieg: Nachtlänge wählen (kurz 10 / lang 20 Wellen)
+      const night = this.meta.night;
+      button(this, width / 2, 1235, 440, 60, t(`menu.night.${night}`), night === 'lang' ? 0x7a4fb8 : 0x2f9e5a, () => {
+        this.meta.night = night === 'lang' ? 'kurz' : 'lang';
+        saveMeta(browserStore(), this.meta);
+        this.scene.restart();
+      }, 24);
+    } else {
+      const best = this.meta.stats.bestWave;
+      text(this, width / 2, height - 40, best > 0 ? t('menu.best', { n: best }) : t('menu.footer'), 22, '#8f9bc8').setOrigin(0.5);
+    }
     if (data.open === 'workshop') this.showWorkshop();
+    if (data.open === 'allies') this.showAllies();
   }
 
   private switchLanguage(): void {
@@ -205,6 +237,57 @@ export class MenuScene extends Phaser.Scene {
       m.add(btn.container);
     });
     m.add(text(this, 360, 1010, t('menu.skinsSoon'), 19, '#8f9bc8').setOrigin(0.5).setWordWrapWidth(640));
+    m.add(button(this, 360, 1140, 300, 76, t('common.back'), 0x5b6aa8, () => this.closeModal(), 30).container);
+  }
+
+  /** Verbündete: alle 12 auf einen Blick, gesperrte kann man mit Mondsteinen freischalten. */
+  private showAllies(): void {
+    const m = this.openModal(t('menu.allies'), t('menu.alliesInfo', { n: this.meta.mondsteine }));
+    ALLIES.forEach((ally, i) => {
+      const x = i % 2 === 0 ? 195 : 525;
+      const y = 300 + Math.floor(i / 2) * 128;
+      const unlocked = isAllyUnlocked(this.meta, ally.id);
+      m.add(roundRect(this, x, y, 316, 116, unlocked ? 0x2c3560 : 0x22284a, 1, 20).setStroke(4, unlocked ? FAMILY_COLORS[ally.family] : 0x3a4470));
+      const img = pixelSprite(this, allySprite(ally.id), x - 116, y - 4, 4, 32);
+      if (img) {
+        m.add(img);
+        if (!unlocked) img.setTint(0x555a70);
+      }
+      m.add(text(this, x - 70, y - 44, allyName(ally.id), 20, unlocked ? '#ffffff' : '#8e98c8', true));
+      m.add(text(this, x - 70, y - 18, familyName(ally.family), 15, '#c9d2f5'));
+      if (unlocked) {
+        m.add(text(this, x - 70, y + 4, allyText(ally.id), 14, '#dfe6ff').setWordWrapWidth(220).setAlign('left'));
+        return;
+      }
+      const price = ALLY_UNLOCK_PRICE[ally.id] ?? 0;
+      const btn = button(this, x + 40, y + 28, 200, 46, `${price} ◆`, 0x2f9e5a, () => {
+        if (unlockAlly(this.meta, ally.id)) {
+          saveMeta(browserStore(), this.meta);
+          this.scene.restart({ open: 'allies' });
+        }
+      }, 22);
+      btn.setEnabled(this.meta.mondsteine >= price);
+      m.add(btn.container);
+    });
+    m.add(button(this, 360, 1140, 300, 76, t('common.back'), 0x5b6aa8, () => this.closeModal(), 30).container);
+  }
+
+  /** Waffenkammer: zeigt die aufgehobenen Waffen. Mitnehmen kann man sie am Anfang einer Runde. */
+  private showArmory(): void {
+    const m = this.openModal(t('menu.armory'), t('new.armory.text'));
+    if (this.meta.armory.length === 0) m.add(text(this, 360, 420, t('armory.empty'), 24, '#8e98c8').setOrigin(0.5).setWordWrapWidth(560));
+    this.meta.armory.forEach((w, i) => {
+      const y = 360 + i * 170;
+      const color = RARITY_COLORS[w.rarity];
+      m.add(roundRect(this, 360, y, 640, 150, 0x2c3560, 1, 22).setStroke(5, color));
+      m.add(roundRect(this, 90, y, 64, 64, color, 1, 14).setStroke(3, 0xffffff));
+      m.add(text(this, 90, y, weaponType(w.typeId).letter, 34, '#1d2440', true).setOrigin(0.5));
+      m.add(text(this, 140, y - 56, weaponName(w), 25, '#ffffff', true));
+      m.add(text(this, 660, y - 52, rarityName(w.rarity), 18, Phaser.Display.Color.IntegerToColor(color).rgba, true).setOrigin(1, 0));
+      const [base, ...bonuses] = weaponLines(w);
+      m.add(text(this, 140, y - 18, `${base}\n${bonuses.join(' · ')}`, 19, '#dfe6ff').setWordWrapWidth(500).setAlign('left'));
+    });
+    m.add(text(this, 360, 900, `${this.meta.armory.length}/${ARMORY_SIZE}`, 24, '#c9d2f5', true).setOrigin(0.5));
     m.add(button(this, 360, 1140, 300, 76, t('common.back'), 0x5b6aa8, () => this.closeModal(), 30).container);
   }
 }

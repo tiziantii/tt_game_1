@@ -83,7 +83,7 @@ export class Battle {
     heroPos: Point,
     specialReadyAt = 0,
   ) {
-    this.queue = waveSpawns(wave, run.roster, run.rng);
+    this.queue = waveSpawns(wave, run.roster, run.rng).map((s) => ({ ...s, hpMul: s.hpMul * run.enemyHp }));
     this.mods = run.mods;
     this.aura = auraRadius(hero, this.mods);
     this.heroPos = { ...heroPos };
@@ -92,6 +92,11 @@ export class Battle {
       ...run.layout.obstacles,
       ...run.board.map((u) => ({ x: u.x, y: u.y, r: ALLY_BLOCK_RADIUS })),
     ];
+  }
+
+  /** Welche Gegnerarten in dieser Welle noch kommen (für die „Neu!“-Karten). */
+  upcomingTypes(): EnemyId[] {
+    return [...new Set(this.queue.map((s) => s.enemy))];
   }
 
   /** Restzeit der Welle in Sekunden (0 = vorbei, Boss muss aber noch weg). */

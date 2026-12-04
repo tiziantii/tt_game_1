@@ -3,7 +3,8 @@ import { FAMILY_COLORS, TIER_COLORS, allyById, allyName, allyText, familyName, t
 import { Battle, TURRET, type CombatEvent, type EnemyState } from '../game/combat';
 import { heroById, heroText, perkName, perkText, type Hero } from '../game/heroes';
 import { t } from '../game/i18n';
-import { weaponLines, weaponName, weaponType, SELL_WEAPON_GLUT } from '../game/weapons';
+import { weaponLines, weaponName, weaponType, SELL_WEAPON_GLUT, type OwnedWeapon } from '../game/weapons';
+import type { Family } from '../game/allies';
 import {
   BACKPACK_SIZE,
   RARITY_COLORS,
@@ -17,12 +18,27 @@ import {
   type OwnedItem,
 } from '../game/items';
 import { FIELD, FIRE, FOREST_EDGE, type Point } from '../game/map';
-import { BENCH_SIZE, EXP_BUY_AMOUNT, EXP_BUY_COST, MAX_LEVEL, Run, SKIP_CHEST_GLUT, type Loot, type Unit } from '../game/run';
-import { LEVEL_RANGE, auraRadius, specialCooldown, type UnitLevel } from '../game/stats';
-import { TRAITS, traitBonus, traitChipText, traitDescription } from '../game/traits';
-import { TOTAL_WAVES, WAVE_SECONDS, bossFor } from '../game/waves';
-import { enemyName } from '../game/enemies';
-import { applyRunResult, loadMeta, metaModifiers, saveMeta, type MetaState, type RunResultSummary } from '../game/meta';
+import { BENCH_SIZE, MAX_LEVEL, Run, SKIP_CHEST_GLUT, type Loot, type Unit } from '../game/run';
+import { LEVEL_RANGE, allyStats, auraRadius, specialCooldown, type UnitLevel } from '../game/stats';
+import { TRAITS, nextTier, traitBonus, traitChipText, traitDescription, traitEffectText } from '../game/traits';
+import { NIGHT_ENEMY_HP, NIGHT_WAVES, WAVE_SECONDS, bossFor } from '../game/waves';
+import { ENEMIES, enemyName, enemyText, type EnemyId } from '../game/enemies';
+import {
+  applyRunResult,
+  availableAllies,
+  interestUnlocked,
+  loadMeta,
+  lockUnlocked,
+  longNightUnlocked,
+  markSeen,
+  metaModifiers,
+  storeWeapon,
+  takeWeapon,
+  nightFor,
+  saveMeta,
+  type MetaState,
+  type RunResultSummary,
+} from '../game/meta';
 import { browserStore } from './storage';
 import { music } from '../audio/music';
 import { FONT, button, flame, muteButton, roundRect, text, type Button, type RoundRect } from './ui';
@@ -57,6 +73,30 @@ const SIDE_X = 600;
 const SIDE_W = 220;
 const UNIT_HIT = 40;
 const GREEN = 0x2f9e5a;
+/** Ab so wenigen Kopien im Beutel zeigt die Karte „Nur noch n“. */
+const POOL_LOW = 3;
+const SPECIAL_X = 260;
+const SPECIAL_W = 440;
+const SPEED_KEY = 'lagerfeuer-helden-tempo';
+
+/** Tempo ×1 oder ×2, im Browser gemerkt (ohne Speicher einfach ×1). */
+function loadSpeed(): number {
+  try {
+    return window.localStorage.getItem(SPEED_KEY) === '2' ? 2 : 1;
+  } catch {
+    return 1;
+  }
+}
+
+function saveSpeed(speed: number): void {
+  try {
+    window.localStorage.setItem(SPEED_KEY, String(speed));
+  } catch {
+    // ohne Speicher gilt das Tempo nur bis zum Neuladen
+  }
+}
+/** So viele Runden lang zeigt der Pfeil die ersten Schritte. */
+const COACH_RUNS = 2;
 
 interface EnemyView {
   view: Phaser.GameObjects.Container;
@@ -95,6 +135,11 @@ export class BattleScene extends Phaser.Scene {
   private heroTarget = new Phaser.Math.Vector2();
   private battle: Battle | null = null;
   private specialReadyAt = 0;
+  /** Spielzeit in ms: läuft nur in der Welle, mit Tempo ×2 doppelt so schnell, steht bei „Neu!“-Karten. */
+  private clock = 0;
+  private ignoreTapsUntil = 0;
+  private speed = 1;
+  private speedBtn!: Button;
 
   private allyViews = new Map<number, AllyView>();
   private benchViews: Phaser.GameObjects.Container[] = [];
@@ -118,6 +163,13 @@ export class BattleScene extends Phaser.Scene {
   private backpackViews: Phaser.GameObjects.Container[] = [];
   private weaponSlot!: Phaser.GameObjects.Container;
   private hint!: Phaser.GameObjects.Text;
+  private coachArrow!: Phaser.GameObjects.Text; // hüpfender Pfeil, der Neulingen den nächsten Schritt zeigt
+  private familiesEmpty!: Phaser.GameObjects.Text;
+  private infoPanel!: Phaser.GameObjects.Container; // Info-Karte der angetippten Einheit
+  private activeFamilies = new Set<Family>(); // Familien mit Bonus (für die kleine Feier beim Einschalten)
+  private fireBar!: RoundRect;
+  private fireBarBg!: RoundRect;
+  private hurtEdge!: Phaser.GameObjects.Graphics; // roter Rand, wenn das Feuer getroffen wird
   private fireFlames: (Phaser.GameObjects.Arc | Phaser.GameObjects.Image)[] = [];
 
   private campPanel!: Phaser.GameObjects.Container;
@@ -127,7 +179,6 @@ export class BattleScene extends Phaser.Scene {
   private rerollBtn!: Button;
   private rerollPulse: Phaser.Tweens.Tween | null = null;
   private freeBadge!: Phaser.GameObjects.Container;
-  private expBtn!: Button;
   private startBtn!: Button;
   private wavePanel!: Phaser.GameObjects.Container;
   private specialBtn!: Button;
@@ -142,7 +193,14 @@ export class BattleScene extends Phaser.Scene {
     this.hero = heroById(data.heroId ?? 'waldlaeuferin');
     // Rundenübergreifender Fortschritt: Heldenstufe, Talente und Werkstatt machen den Start stärker.
     this.meta = loadMeta(browserStore());
-    this.run = new Run(this.hero.id, Math.random, { base: metaModifiers(this.meta, this.hero.id) });
+    // Was diese Runde gilt, hängt vom Fortschritt ab: Nachtlänge, Zinsen (ab Runde 3), freigeschaltete Verbündete.
+    this.run = new Run(this.hero.id, Math.random, {
+      base: metaModifiers(this.meta, this.hero.id),
+      totalWaves: NIGHT_WAVES[nightFor(this.meta)],
+      enemyHp: NIGHT_ENEMY_HP[nightFor(this.meta)],
+      interest: interestUnlocked(this.meta),
+      available: availableAllies(this.meta),
+    });
     this.phase = 'camp';
     this.battle = null;
     this.enemyViews = new Map();
@@ -158,6 +216,9 @@ export class BattleScene extends Phaser.Scene {
     this.ghostRing = null;
     this.selected = null;
     this.specialReadyAt = 0;
+    this.clock = 0;
+    this.speed = loadSpeed();
+    this.activeFamilies = new Set();
     this.modal = null;
     this.rerollPulse = null;
   }
@@ -173,6 +234,8 @@ export class BattleScene extends Phaser.Scene {
     this.createBench();
     this.createCampPanel();
     this.createWavePanel();
+    this.createInfoPanel();
+    this.createFireBar();
 
     this.input.on('pointerdown', (p: Phaser.Input.Pointer) => this.onDown(p));
     this.input.on('pointermove', (p: Phaser.Input.Pointer) => this.onMove(p));
@@ -180,6 +243,15 @@ export class BattleScene extends Phaser.Scene {
     this.input.on('pointerupoutside', (p: Phaser.Input.Pointer) => this.onUp(p));
 
     this.enterCamp();
+    // Waffe aus der Waffenkammer mitnehmen (nur am Anfang einer Runde, nur wenn dort etwas liegt),
+    // danach ggf. eine „Neu!“-Karte für eine Spielregel, die es ab dieser Runde gibt.
+    if (this.meta.armory.length > 0) this.showArmoryPick(() => this.startOfRunCards());
+    else this.startOfRunCards();
+  }
+
+  private startOfRunCards(): void {
+    const cards = [...(lockUnlocked(this.meta) ? this.newRuleCard('lock') : []), ...(interestUnlocked(this.meta) ? this.newRuleCard('interest') : [])];
+    if (cards.length > 0) this.showNewCards(cards);
   }
 
   // ---------- Aufbau ----------
@@ -330,6 +402,8 @@ export class BattleScene extends Phaser.Scene {
       chip.makeInteractive().on('pointerdown', () => this.setHint(t('hud.familyHint', { family: familyName(trait.family), text: traitDescription(trait) })));
       this.traitViews.push({ title, effect, bg: chip });
     });
+    // Solange noch keine Familie auf der Wiese steht, nur ein kurzer Hinweis statt drei leerer Felder
+    this.familiesEmpty = text(this, 20, 129, t('hud.familiesEmpty'), 16, '#8e98c8').setOrigin(0, 0.5).setDepth(10);
 
     // Wellen-Uhr: zeigt, wie lange die Welle noch dauert
     const timerBg = roundRect(this, 0, 0, 420, 30, 0x151a30, 0.85, 15).setStroke(3, 0xffcf6e);
@@ -339,6 +413,11 @@ export class BattleScene extends Phaser.Scene {
 
     this.hint = text(this, 360, FIELD_BOTTOM - 36, '', 26, '#fff6d5', true).setOrigin(0.5).setDepth(12).setWordWrapWidth(660);
     this.hint.setShadow(0, 2, '#000000', 4, false, true);
+
+    // Pfeil für die ersten Schritte (nur in den ersten Runden, siehe coachStep)
+    this.coachArrow = text(this, 0, 0, '▼', 48, '#ffcf6e', true).setOrigin(0.5, 1).setDepth(36).setVisible(false);
+    this.coachArrow.setShadow(0, 3, '#000000', 4, false, true);
+    this.tweens.add({ targets: this.coachArrow, scale: 1.25, duration: 450, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
   }
 
   private createBench(): void {
@@ -352,14 +431,14 @@ export class BattleScene extends Phaser.Scene {
   private createCampPanel(): void {
     this.campPanel = this.add.container(0, 0).setDepth(8);
     this.campPanel.add(this.add.rectangle(360, (SHOP_TOP + 1280) / 2, 720, 1280 - SHOP_TOP, 0x151a30));
-    this.rerollBtn = button(this, SIDE_X, 1126, SIDE_W, 62, '', 0x5b6aa8, () => this.onReroll(), 22);
-    this.expBtn = button(this, SIDE_X, 1190, SIDE_W, 58, t('shop.exp', { n: EXP_BUY_AMOUNT, cost: EXP_BUY_COST }), GREEN, () => this.onBuyExp(), 21);
-    this.startBtn = button(this, SIDE_X, 1250, SIDE_W, 52, t('shop.go'), 0xe0763a, () => this.startWave(), 28);
+    // Nur zwei Knöpfe neben dem Laden: Neu würfeln und Los. (EXP kann man nicht kaufen, das Level steigt von selbst.)
+    this.rerollBtn = button(this, SIDE_X, 1140, SIDE_W, 76, '', 0x5b6aa8, () => this.onReroll(), 22);
+    this.startBtn = button(this, SIDE_X, 1232, SIDE_W, 80, t('shop.go'), 0xe0763a, () => this.startWave(), 34);
     // Gut sichtbares „GRATIS“-Schild am Würfel-Knopf
     const badgeBg = roundRect(this, 0, 0, 92, 30, 0xffcf6e, 1, 15).setStroke(3, 0xffffff);
     const badgeText = text(this, 0, 0, t('shop.free'), 18, '#1d2440', true).setOrigin(0.5);
     this.freeBadge = this.add.container(SIDE_X + 70, 1094, [badgeBg, badgeText]).setAngle(8);
-    this.campPanel.add([this.rerollBtn.container, this.expBtn.container, this.startBtn.container, this.freeBadge]);
+    this.campPanel.add([this.rerollBtn.container, this.startBtn.container, this.freeBadge]);
 
     // Verkaufen-Feld erscheint über dem Laden, wenn man eine Einheit zieht
     const zoneBg = this.add.rectangle(360, (SHOP_TOP + 1280) / 2, 720, 1280 - SHOP_TOP, 0x5a2a2a, 0.95).setStrokeStyle(4, 0xff8a8a);
@@ -370,9 +449,174 @@ export class BattleScene extends Phaser.Scene {
   private createWavePanel(): void {
     this.wavePanel = this.add.container(0, 0).setDepth(8);
     this.wavePanel.add(this.add.rectangle(360, (SHOP_TOP + 1280) / 2, 720, 1280 - SHOP_TOP, 0x151a30));
-    this.specialFill = roundRect(this, 360 - 210, 1185, 420, 110, 0xffffff, 0.25, 26).setBoxOrigin(0, 0.5);
-    this.specialBtn = button(this, 360, 1185, 420, 110, heroText(this.hero, 'special'), this.hero.color, () => this.useSpecial(), 36);
-    this.wavePanel.add([this.specialBtn.container, this.specialFill]);
+    this.specialFill = roundRect(this, SPECIAL_X - SPECIAL_W / 2, 1185, SPECIAL_W, 110, 0xffffff, 0.25, 26).setBoxOrigin(0, 0.5);
+    this.specialBtn = button(this, SPECIAL_X, 1185, SPECIAL_W, 110, heroText(this.hero, 'special'), this.hero.color, () => this.useSpecial(), 34);
+    // Tempo-Knopf: ×1 / ×2, merkt sich die Wahl
+    this.speedBtn = button(this, 600, 1185, 170, 110, '', 0x5b6aa8, () => this.toggleSpeed(), 34);
+    this.wavePanel.add([this.specialBtn.container, this.specialFill, this.speedBtn.container]);
+    this.refreshSpeed();
+  }
+
+  /** Info-Karte: erscheint unten auf der Wiese, wenn man eine Einheit antippt. */
+  private createInfoPanel(): void {
+    this.infoPanel = this.add.container(360, FIELD_BOTTOM - 92).setDepth(13).setVisible(false);
+  }
+
+  private refreshInfo(): void {
+    this.infoPanel.removeAll(true);
+    const unit = this.selected === null || this.phase !== 'camp' ? undefined : this.run.findUnit(this.selected);
+    this.infoPanel.setVisible(!!unit);
+    if (!unit) return;
+    const ally = allyById(unit.allyId);
+    const stats = allyStats(ally, unit.level, this.run.familyCounts(), this.hero, false, this.run.mods);
+    this.infoPanel.add(roundRect(this, 0, 0, 690, 168, 0x151a30, 0.94, 22).setStroke(4, FAMILY_COLORS[ally.family]));
+    this.infoPanel.add(this.allyToken(unit.allyId, unit.level, false).setPosition(-290, 8).setScale(1.1));
+    this.infoPanel.add(text(this, -225, -70, `${allyName(ally.id)} ${'★'.repeat(unit.level)}`, 26, '#ffffff', true));
+    this.infoPanel.add(text(this, 330, -68, familyName(ally.family), 20, '#c9d2f5', true).setOrigin(1, 0));
+    const line = ally.damage > 0
+      ? t('info.stats', { d: stats.damage, r: stats.range, s: (1000 / stats.cooldownMs).toFixed(1) })
+      : t('info.support');
+    this.infoPanel.add(text(this, -225, -36, line, 19, '#ffe7a8', true));
+    this.infoPanel.add(text(this, -225, -8, allyText(ally.id), 19, '#dfe6ff').setWordWrapWidth(540).setAlign('left'));
+    const where = this.run.isOnBoard(unit.uid) ? t('hint.tapMove') : t('hint.tapPlace');
+    this.infoPanel.add(text(this, -225, 26, `${where}\n${t('info.sell', { n: this.run.sellValue(unit.uid) })}`, 16, '#8e98c8').setAlign('left').setLineSpacing(4));
+  }
+
+  /** Feuer-Leben als Balken direkt am Feuer (oben steht es zusätzlich als Zahl). */
+  private createFireBar(): void {
+    this.fireBarBg = roundRect(this, FIRE.x, FIRE.y + 62, 124, 16, 0x151a30, 0.85, 8).setStroke(2, 0xffffff, 0.8).setDepth(6);
+    this.fireBar = roundRect(this, FIRE.x - 60, FIRE.y + 62, 120, 12, 0xffa040, 1, 6).setBoxOrigin(0, 0.5).setDepth(6);
+    this.hurtEdge = this.add.graphics().setDepth(45).setAlpha(0);
+    this.hurtEdge.lineStyle(36, 0xff3a3a, 0.55);
+    this.hurtEdge.strokeRect(0, 0, 720, 1280);
+  }
+
+  private refreshFireBar(): void {
+    const share = Math.max(0, this.run.fire / this.run.fireMax);
+    // Den Balken am Feuer gibt es nur in der Welle (im Lager steht das Feuer oben als Zahl).
+    const show = this.phase === 'wave';
+    this.fireBar.setVisible(show);
+    this.fireBarBg.setVisible(show);
+    this.fireBar.setBoxSize(120 * share, 12);
+    this.fireBar.setFill(share > 0.5 ? 0xffa040 : share > 0.25 ? 0xffd35a : 0xff5a4a);
+    // Wenig Feuer = kleinere Flammen
+    this.fireFlames.forEach((f) => f.setAlpha(0.45 + 0.55 * share));
+  }
+
+  /** Das Feuer wurde getroffen: der Bildschirmrand blinkt rot. */
+  private flashHurt(): void {
+    this.tweens.killTweensOf(this.hurtEdge);
+    this.hurtEdge.setAlpha(1);
+    this.tweens.add({ targets: this.hurtEdge, alpha: 0, duration: 450 });
+  }
+
+  // ---------- „Neu!“-Karten ----------
+  // Etwas Neues (ein Gegner, ein Boss, eine Spielregel) wird beim ersten Mal mit einer kleinen Karte
+  // erklärt. Jede Karte kommt nur ein einziges Mal (gemerkt im Fortschritt). Während sie offen ist,
+  // steht die Welle still.
+
+  private showNewCards(cards: { title: string; text: string; sprite?: string; color?: number }[], done: () => void = () => {}): void {
+    const card = cards[0];
+    if (!card) {
+      this.closeModal();
+      this.refreshAll();
+      done();
+      return;
+    }
+    saveMeta(browserStore(), this.meta);
+    this.closeModal();
+    const m = this.add.container(0, 0).setDepth(42);
+    m.add(this.add.rectangle(360, 640, 720, 1280, 0x0b0e1c, 0.75).setInteractive());
+    const color = card.color ?? 0xffcf6e;
+    m.add(roundRect(this, 360, 620, 600, 520, 0x2c3560, 1, 30).setStroke(6, color));
+    const badge = this.add.container(360, 370, [
+      roundRect(this, 0, 0, 150, 48, color, 1, 24).setStroke(3, 0xffffff),
+      text(this, 0, 0, t('new.badge'), 26, '#1d2440', true).setOrigin(0.5),
+    ]).setAngle(-4);
+    m.add(badge);
+    this.tweens.add({ targets: badge, scale: 1.12, duration: 450, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
+    const hasSprite = !!card.sprite && this.textures.exists(card.sprite);
+    if (hasSprite) {
+      const img = this.add.image(360, 500, card.sprite!).setScale(6);
+      m.add(img);
+      this.tweens.add({ targets: img, y: 490, duration: 600, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
+    }
+    // Ohne Bild rutscht der Text nach oben, damit kein leeres Loch bleibt.
+    const top = hasSprite ? 590 : 470;
+    m.add(text(this, 360, top, card.title, 38, '#ffcf6e', true).setOrigin(0.5));
+    m.add(text(this, 360, top + 50, card.text, 25, '#ffffff').setOrigin(0.5, 0).setWordWrapWidth(520));
+    m.add(button(this, 360, 820, 300, 80, t('new.ok'), GREEN, () => this.showNewCards(cards.slice(1), done), 30).container);
+    m.setAlpha(0);
+    this.tweens.add({ targets: m, alpha: 1, duration: 200 });
+    this.modal = m;
+  }
+
+  /** Karte für eine Spielregel, nur beim ersten Mal. */
+  private newRuleCard(key: string): { title: string; text: string }[] {
+    return markSeen(this.meta, `sys.${key}`) ? [{ title: t(`new.${key}.title`), text: t(`new.${key}.text`) }] : [];
+  }
+
+  /** Karten für Gegnerarten, die man noch nie gesehen hat. */
+  private newEnemyCards(types: EnemyId[]): { title: string; text: string; sprite: string; color: number }[] {
+    return types
+      .filter((id) => markSeen(this.meta, `enemy.${id}`))
+      .map((id) => ({ title: enemyName(id), text: enemyText(id), sprite: enemySprite(id), color: ENEMIES[id].boss ? 0xffb627 : 0xb59cff }));
+  }
+
+  // ---------- Waffenkammer ----------
+
+  /** Am Anfang der Runde: eine Waffe aus der Kammer mitnehmen (oder ohne Waffe los). */
+  private showArmoryPick(done: () => void): void {
+    const m = this.openModal(t('armory.title'), t('armory.pick'));
+    this.meta.armory.forEach((w, i) => {
+      m.add(this.lootCard(this.weaponLook(w), 360, 450 + i * 175, 660, 160, () => {
+        const taken = takeWeapon(this.meta, i);
+        saveMeta(browserStore(), this.meta);
+        if (taken) this.run.weapon = taken;
+        this.closeModal();
+        this.afterItemChange();
+        done();
+      }));
+    });
+    m.add(button(this, 360, 990, 360, 80, t('armory.none'), 0x5b6aa8, () => {
+      this.closeModal();
+      this.refreshAll();
+      done();
+    }, 26).container);
+  }
+
+  private weaponLook(w: OwnedWeapon): { letter: string; name: string; rarity: OwnedWeapon['rarity']; desc: string } {
+    const [base, ...bonuses] = weaponLines(w);
+    return { letter: weaponType(w.typeId).letter, name: weaponName(w), rarity: w.rarity, desc: `${base}\n${bonuses.join(' · ')}` };
+  }
+
+  /** Nach der Runde: die Waffe dieser Runde in der Kammer aufheben. */
+  private armoryButton(y: number): void {
+    const w = this.run.weapon;
+    if (!w) return;
+    const btn = button(this, 360, y, 600, 70, t('armory.store', { name: weaponName(w) }), 0x5b6aa8, () => {
+      if (this.meta.armory.length < 3) {
+        storeWeapon(this.meta, w);
+        saveMeta(browserStore(), this.meta);
+        btn.setLabel(t('armory.stored'));
+        btn.setEnabled(false);
+        return;
+      }
+      // Kammer voll: eine Waffe zum Austauschen wählen
+      const m = this.openModal(t('armory.title'), t('armory.full'));
+      m.setDepth(60);
+      this.meta.armory.forEach((old, i) => {
+        m.add(this.lootCard(this.weaponLook(old), 360, 450 + i * 175, 660, 160, () => {
+          storeWeapon(this.meta, w, i);
+          saveMeta(browserStore(), this.meta);
+          btn.setLabel(t('armory.stored'));
+          btn.setEnabled(false);
+          this.closeModal();
+        }));
+      });
+      m.add(button(this, 360, 990, 300, 80, t('common.back'), 0x5b6aa8, () => this.closeModal(), 28).container);
+    }, 22);
+    btn.container.setDepth(51);
   }
 
   // ---------- Wo ist was? ----------
@@ -407,6 +651,7 @@ export class BattleScene extends Phaser.Scene {
 
   /** Schloss oben rechts auf einer Karte (etwas größer zum Antippen als gezeichnet). */
   private lockAt(p: Point): number | null {
+    if (!lockUnlocked(this.meta)) return null; // das Schloss gibt es erst ab der zweiten Runde
     for (let i = 0; i < this.cards.length; i++) {
       if (!this.run.shop[i]) continue;
       const lx = cardX(i) + LOCK_DX;
@@ -433,6 +678,7 @@ export class BattleScene extends Phaser.Scene {
   // ---------- Eingabe (Tippen und Ziehen) ----------
 
   private onDown(p: Phaser.Input.Pointer): void {
+    if (this.modal || this.time.now < this.ignoreTapsUntil) return; // ein offenes Fenster (z. B. „Neu!“-Karte) hat Vorrang
     const pt = { x: p.worldX, y: p.worldY };
     if (this.phase === 'wave') {
       if (this.inField(pt)) this.heroTarget.set(pt.x, pt.y);
@@ -476,6 +722,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private onMove(p: Phaser.Input.Pointer): void {
+    if (this.modal) return; // ein offenes Fenster (z. B. „Neu!“-Karte) hat Vorrang
     const pt = { x: p.worldX, y: p.worldY };
     if (this.phase === 'wave') {
       if (p.isDown && this.inField(pt)) this.heroTarget.set(pt.x, pt.y);
@@ -508,6 +755,10 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private onUp(p: Phaser.Input.Pointer): void {
+    if (this.modal || this.time.now < this.ignoreTapsUntil) {
+      this.drag = null;
+      return; // ein offenes Fenster (z. B. „Neu!“-Karte) hat Vorrang
+    }
     const pt = { x: p.worldX, y: p.worldY };
     if (this.phase !== 'camp') return;
     const d = this.drag;
@@ -565,6 +816,7 @@ export class BattleScene extends Phaser.Scene {
 
   private startDrag(d: Drag): void {
     this.selected = null;
+    this.coachArrow.setVisible(false);
     if (d.kind === 'card') {
       const ally = allyById(this.run.shop[d.index]!);
       this.makeGhost(ally.id, 1);
@@ -635,9 +887,7 @@ export class BattleScene extends Phaser.Scene {
       this.setHint('');
     } else {
       this.selected = uid;
-      const unit = this.run.findUnit(uid)!;
-      const where = this.run.isOnBoard(uid) ? t('hint.tapMove') : t('hint.tapPlace');
-      this.setHint(`${allyName(unit.allyId)} ${'★'.repeat(unit.level)}: ${allyText(unit.allyId)}\n${where}`);
+      this.setHint('');
     }
     this.refreshAll();
   }
@@ -678,18 +928,6 @@ export class BattleScene extends Phaser.Scene {
     }
   }
 
-  private onBuyExp(): void {
-    if (this.phase !== 'camp') return;
-    if (this.run.level >= MAX_LEVEL) return this.setHint(t('hint.maxLevel'));
-    const ups = this.run.buyExp();
-    if (ups < 0) return this.setHint(t('hint.noExp'));
-    this.refreshAll();
-    if (ups > 0) {
-      this.setHint('');
-      this.levelUpToast();
-    }
-  }
-
   private levelUpToast(): void {
     const toast = text(this, 360, 520, t('hint.levelUp', { n: this.run.level, team: this.run.teamSize }), 48, '#9dffb0', true).setOrigin(0.5).setDepth(35);
     toast.setShadow(0, 3, '#000000', 6, false, true);
@@ -705,9 +943,8 @@ export class BattleScene extends Phaser.Scene {
     this.campPanel.setVisible(true);
     this.wavePanel.setVisible(false);
     this.refreshAll();
-    if (this.run.wave === 0) {
-      this.setHint(t('hint.start'));
-    }
+    if (this.run.wave === 0) this.setHint(this.coaching() ? '' : t('hint.start'));
+
     if (this.run.chests.length > 0) this.showChest();
   }
 
@@ -715,7 +952,41 @@ export class BattleScene extends Phaser.Scene {
     this.refreshShop();
     this.refreshHud();
     this.refreshUnits();
+    this.refreshInfo();
+    this.refreshCoach();
   }
+
+  // ---------- Erste Schritte (für Neulinge) ----------
+  // In den ersten Runden zeigt ein hüpfender Pfeil vor der ersten Welle immer genau einen Schritt:
+  // 1. Karte antippen (kaufen)  2. von der Bank auf die Wiese ziehen  3. „Los!“ drücken.
+  // Statt einer langen Textwand gibt es immer nur eine kurze Zeile.
+
+  private coaching(): boolean {
+    return this.run.wave === 0 && this.meta.stats.runs < COACH_RUNS;
+  }
+
+  private coachStep(): { text: string; x: number; y: number } | null {
+    if (!this.coaching() || this.phase !== 'camp' || this.modal || this.selected !== null) return null;
+    const run = this.run;
+    const hasUnits = run.board.length > 0 || run.bench.some((u) => u !== null);
+    const card = run.shop.findIndex((_, i) => run.canAfford(i));
+    if (!hasUnits && card >= 0) return { text: t('coach.buy'), x: cardX(card), y: CARD_Y - CARD_H / 2 - 4 };
+    const waiting = run.bench.findIndex((u) => u !== null);
+    if (waiting >= 0 && run.board.length < run.teamSize) return { text: t('coach.place'), x: benchX(waiting), y: BENCH_Y - BENCH_H / 2 - 4 };
+    return { text: t('coach.go', { hero: heroText(this.hero, 'name') }), x: SIDE_X, y: 1250 - 30 };
+  }
+
+  private refreshCoach(): void {
+    const step = this.coachStep();
+    this.coachArrow.setVisible(!!step && !this.drag?.moved);
+    if (step) this.coachArrow.setPosition(step.x, step.y);
+    this.positionHint();
+    if (!step) return;
+    // Eine eigene Nachricht (z. B. „Verschmolzen!“) bleibt stehen, sonst zeigt der Hinweis den Schritt.
+    const coachTexts = [t('coach.buy'), t('coach.place'), t('coach.go', { hero: heroText(this.hero, 'name') })];
+    if (!this.hint.text || coachTexts.includes(this.hint.text)) this.setHint(step.text);
+  }
+
 
   private refreshShop(): void {
     this.cards.forEach((c) => c.destroy());
@@ -735,18 +1006,31 @@ export class BattleScene extends Phaser.Scene {
         card.add(roundRect(this, 0, 0, CARD_W, CARD_H, merge ? 0x4a4020 : locked ? 0x24405a : 0x2c3560, 1, 20).setStroke(merge || locked ? 6 : 4, border));
         card.add(this.allyToken(allyId, 1, false).setPosition(0, -46).setScale(0.8));
         card.add(text(this, 0, -6, allyName(ally.id), 18, '#ffffff', true).setOrigin(0.5).setWordWrapWidth(CARD_W - 8));
-        const sub = merge ? t('shop.merges') : owned > 0 ? t('shop.owned', { family: familyName(ally.family), n: owned }) : familyName(ally.family);
-        card.add(text(this, 0, 20, sub, 16, merge ? '#ffcf6e' : '#c9d2f5', merge).setOrigin(0.5));
+        // Unter dem Namen: Wie weit ist die Familie bis zum nächsten Bonus? (z. B. „Menschen 1/2“)
+        const trait = TRAITS.find((tr) => tr.family === ally.family)!;
+        const counts = this.run.familyCounts();
+        const next = nextTier(trait, counts);
+        const sub = merge
+          ? t('shop.merges')
+          : next
+            ? t('shop.family', { family: familyName(ally.family), n: counts[ally.family], next: next.count })
+            : familyName(ally.family);
+        const close = !merge && next !== null && counts[ally.family] + 1 >= next.count;
+        card.add(text(this, 0, 20, sub, 16, merge ? '#ffcf6e' : close ? '#9dffb0' : '#c9d2f5', merge || close).setOrigin(0.5));
+        // Punkte für gleiche Verbündete: ●●○ = noch einer bis zum Verschmelzen
+        if (owned > 0 && !merge) card.add(text(this, 0, 39, '●'.repeat(Math.min(owned, 2)) + '○', 14, '#ffcf6e').setOrigin(0.5));
         card.add(flame(this, -46, 58, 0.55));
         card.add(text(this, -32, 58, `${ally.cost}`, 24, affordable ? '#ffcf6e' : '#a05a5a', true).setOrigin(0, 0.5));
         // Wie viele Kopien noch im Beutel sind (begrenzt, wie bei Auto-Battlern)
-        card.add(text(this, CARD_W / 2 - 10, 60, t('shop.pool', { n: this.run.remainingCopies(allyId) }), 14, '#8e98c8').setOrigin(1, 0.5));
+        // Erst wenn es knapp wird, z. B. „Nur noch 2“, damit die Karte nicht überladen ist.
+        const left = this.run.remainingCopies(allyId);
+        if (left <= POOL_LOW) card.add(text(this, CARD_W / 2 - 10, 60, t('shop.poolLow', { n: left }), 14, '#ffb08a', true).setOrigin(1, 0.5));
         // Seltenheit: 1 bis 3 Edelsteine oben links
         for (let t = 0; t < ally.tier; t++) {
           card.add(this.add.star(-CARD_W / 2 + 18 + t * 20, -CARD_H / 2 + 18, 4, 4, 9, TIER_COLORS[ally.tier]).setStrokeStyle(2, 0xffffff));
         }
         card.setAlpha(affordable ? 1 : 0.55);
-        card.add(this.lockIcon(LOCK_DX, LOCK_DY, locked));
+        if (lockUnlocked(this.meta)) card.add(this.lockIcon(LOCK_DX, LOCK_DY, locked));
       }
       this.campPanel.add(card);
       this.cards.push(card);
@@ -765,9 +1049,6 @@ export class BattleScene extends Phaser.Scene {
       this.rerollPulse.stop();
       this.rerollPulse = null;
     }
-    const maxed = this.run.level >= MAX_LEVEL;
-    this.expBtn.setLabel(maxed ? t('shop.maxLevel') : t('shop.exp', { n: EXP_BUY_AMOUNT, cost: EXP_BUY_COST }));
-    this.expBtn.setEnabled(this.run.canBuyExp());
   }
 
   /** Kleines Schloss: zu = gesperrt (blau), offen = frei. */
@@ -838,6 +1119,10 @@ export class BattleScene extends Phaser.Scene {
   // ---------- Kisten ----------
 
   private showChest(): void {
+    if (this.run.chests.length > 0) {
+      const cards = this.newRuleCard('chest');
+      if (cards.length > 0) return this.showNewCards(cards, () => this.showChest());
+    }
     const chest = this.run.openChest();
     if (!chest) {
       this.phase = 'camp';
@@ -849,6 +1134,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private closeModal(): void {
+    if (this.modal) this.ignoreTapsUntil = this.time.now + 120; // der Tipp, der das Fenster schließt, zählt nicht fürs Spielfeld
     this.modal?.destroy();
     this.modal = null;
   }
@@ -951,7 +1237,13 @@ export class BattleScene extends Phaser.Scene {
     if (this.phase !== 'camp') return;
     music.play('wave');
     this.selected = null;
+    // Freie Team-Plätze füllen sich mit wartenden Verbündeten von der Bank (wie bei Auto-Battlern),
+    // damit niemand aus Versehen allein kämpft.
+    const joined = this.run.autoFillTeam([{ x: this.heroView.x, y: this.heroView.y }]);
+    const firstWave = this.coaching();
     this.phase = 'wave';
+    this.coachArrow.setVisible(false);
+    this.positionHint();
     this.campPanel.setVisible(false);
     this.wavePanel.setVisible(true);
     const wave = this.run.wave + 1;
@@ -961,19 +1253,37 @@ export class BattleScene extends Phaser.Scene {
     this.timerBox.setVisible(true);
     this.refreshTimer();
     const boss = bossFor(wave);
-    if (boss) {
-      this.setHint(t('hint.bossWave', { name: enemyName(boss) }));
-    } else {
-      this.setHint(t('hint.wave', { n: wave, s: WAVE_SECONDS }));
+    let msg = boss
+      ? t('hint.bossWave', { name: enemyName(boss) })
+      : firstWave
+        ? t('coach.moveHero', { hero: heroText(this.hero, 'name') })
+        : t('hint.wave', { n: wave, s: WAVE_SECONDS });
+    if (joined.length > 0) {
+      msg = `${t('hint.autoFill', { names: joined.map((u) => allyName(u.allyId)).join(', ') })}\n${msg}`;
+      for (const u of joined) {
+        const v = this.allyViews.get(u.uid)?.view;
+        if (v) this.tweens.add({ targets: v, scale: { from: 1.4, to: 1 }, duration: 400, ease: 'Back.out' });
+      }
     }
-    this.time.delayedCall(1800, () => this.phase === 'wave' && this.setHint(''));
+    const showMsg = () => {
+      this.setHint(msg);
+      this.time.delayedCall(firstWave || joined.length > 0 ? 4000 : 1800, () => this.phase === 'wave' && this.hint.text === msg && this.setHint(''));
+    };
+    // Neue Gegnerarten in dieser Welle? Erst kurz vorstellen (die Welle wartet so lange), dann der Hinweis.
+    const cards = this.newEnemyCards(this.battle.upcomingTypes());
+    if (cards.length > 0) this.showNewCards(cards, showMsg);
+    else showMsg();
   }
 
   update(_time: number, delta: number): void {
-    this.moveHero(delta);
+    // Während eine „Neu!“-Karte offen ist, steht die Welle still.
+    if (this.phase === 'wave' && this.modal) return;
+    const scaled = this.phase === 'wave' ? delta * this.speed : delta;
+    this.moveHero(scaled);
     if (this.phase !== 'wave' || !this.battle) return;
 
-    let rest = Math.min(delta, 100);
+    this.clock += Math.min(scaled, 200);
+    let rest = Math.min(scaled, 200);
     while (rest > 0) {
       const dt = Math.min(rest, 25);
       rest -= dt;
@@ -1072,6 +1382,7 @@ export class BattleScene extends Phaser.Scene {
           const puff = this.add.circle(ev.enemy.x + (FIRE.x - ev.enemy.x) * 0.5, ev.enemy.y + (FIRE.y - ev.enemy.y) * 0.5, 8, 0xdfe8ff, 0.7).setDepth(6);
           this.tweens.add({ targets: puff, radius: 22, alpha: 0, duration: 350, onComplete: () => puff.destroy() });
           this.cameras.main.shake(80, 0.003);
+          this.flashHurt();
           this.fireFlames.forEach((f) => this.tweens.add({ targets: f, alpha: 0.4, duration: 100, yoyo: true }));
           if (ev.revived) this.floatText(FIRE.x, FIRE.y - 80, t('fight.revived'), '#ffcf6e');
           this.refreshHud();
@@ -1201,22 +1512,33 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private useSpecial(): void {
-    if (this.phase !== 'wave' || !this.battle || this.time.now < this.specialReadyAt) return;
+    if (this.phase !== 'wave' || !this.battle || this.modal || this.clock < this.specialReadyAt) return;
     this.battle.heroPos = { x: this.heroView.x, y: this.heroView.y };
     this.battle.specialReadyAt = 0;
     this.handleEvents(this.battle.useSpecial());
-    this.specialReadyAt = this.time.now + specialCooldown(this.hero, this.run.mods);
+    this.specialReadyAt = this.clock + specialCooldown(this.hero, this.run.mods);
     this.syncEnemies();
+  }
+
+  private toggleSpeed(): void {
+    this.speed = this.speed === 1 ? 2 : 1;
+    saveSpeed(this.speed);
+    this.refreshSpeed();
+  }
+
+  private refreshSpeed(): void {
+    this.speedBtn.setLabel(this.speed === 2 ? '▶▶ ×2' : '▶ ×1');
+    this.speedBtn.setColor(this.speed === 2 ? 0xe0763a : 0x5b6aa8);
   }
 
   private updateSpecialButton(): void {
     const total = specialCooldown(this.hero, this.run.mods);
-    const left = Math.max(0, this.specialReadyAt - this.time.now);
+    const left = Math.max(0, this.specialReadyAt - this.clock);
     const ready = left === 0;
     this.specialBtn.setEnabled(ready);
     const special = heroText(this.hero, 'special');
     this.specialBtn.setLabel(ready ? `${special}!` : `${special} (${Math.ceil(left / 1000)})`);
-    this.specialFill.setBoxSize(420 * (1 - Math.min(1, left / total)), 110);
+    this.specialFill.setBoxSize(SPECIAL_W * (1 - Math.min(1, left / total)), 110);
   }
 
   private finishWave(): void {
@@ -1248,8 +1570,12 @@ export class BattleScene extends Phaser.Scene {
     const { width, height } = this.scale;
     this.add.rectangle(width / 2, height / 2, width, height, 0x0b0e1c, 0.82).setDepth(50).setInteractive();
     text(this, width / 2, 300, won ? t('over.won') : t('over.lost'), 50, won ? '#ffcf6e' : '#c9d2f5', true).setOrigin(0.5).setDepth(51);
-    text(this, width / 2, 370, won ? t('over.wonText', { n: TOTAL_WAVES }) : t('over.lostText', { n: this.run.wave, total: TOTAL_WAVES }), 28, '#ffffff').setOrigin(0.5).setDepth(51);
+    text(this, width / 2, 370, won ? t('over.wonText', { n: this.run.totalWaves }) : t('over.lostText', { n: this.run.wave, total: this.run.totalWaves }), 28, '#ffffff').setOrigin(0.5).setDepth(51);
     this.showRewards(result, saved);
+    if (won && this.meta.stats.wins === 1 && longNightUnlocked(this.meta)) {
+      text(this, width / 2, 830, t('over.longNight'), 26, '#9dffb0', true).setOrigin(0.5).setDepth(51);
+    }
+    this.armoryButton(920);
     button(this, width / 2, 1020, 320, 90, t('over.continue'), 0xe0763a, () => this.scene.start('Menu'), 34).container.setDepth(51);
   }
 
@@ -1284,7 +1610,7 @@ export class BattleScene extends Phaser.Scene {
   private refreshHud(): void {
     const run = this.run;
     const waveNo = this.phase === 'wave' ? run.wave + 1 : run.wave;
-    this.hudWave.setText(t('hud.wave', { n: waveNo, total: TOTAL_WAVES }));
+    this.hudWave.setText(t('hud.wave', { n: waveNo, total: run.totalWaves }));
     this.hudFire.setText(t('hud.fire', { n: run.fire, max: run.fireMax }));
     const glut = `${run.glut}`;
     if (this.hudGlut.text !== glut) {
@@ -1300,13 +1626,24 @@ export class BattleScene extends Phaser.Scene {
     this.hudTeam.setText(t('hud.team', { n: run.board.length, max: run.teamSize })).setColor(room && this.phase === 'camp' ? '#ffcf6e' : '#ffffff');
 
     const counts = run.familyCounts();
+    let shownChips = 0;
     TRAITS.forEach((trait, i) => {
       const v = this.traitViews[i];
+      const shown = counts[trait.family] > 0;
+      [v.bg, v.title, v.effect].forEach((o) => o.setVisible(shown));
+      if (!shown) return;
+      const x = 12 + shownChips++ * 236;
+      v.bg.setX(x);
+      v.title.setX(x + 8);
+      v.effect.setX(x + 8);
       const active = traitBonus(trait, counts) > 0;
       v.title.setText(`${active ? '★ ' : ''}${familyName(trait.family)} ${counts[trait.family]}`).setColor(active ? '#ffcf6e' : '#ffffff');
       v.effect.setText(traitChipText(trait, counts)).setColor(active ? '#ffe7a8' : '#8e98c8');
       v.bg.setFill(active ? 0x4a4020 : 0x232a4a);
     });
+    this.familiesEmpty.setVisible(shownChips === 0);
+    this.celebrateFamilies(counts);
+    this.refreshFireBar();
 
     this.weaponSlot.removeAll(true);
     const w = run.weapon;
@@ -1317,8 +1654,11 @@ export class BattleScene extends Phaser.Scene {
       this.setHint(w ? `${weaponName(w)}\n${weaponLines(w).join(' · ')}` : t('hud.noWeapon')),
     );
 
+    // Leere Rucksack-Plätze erst zeigen, wenn der erste Gegenstand gefunden wurde
+    const hasItems = run.items.length > 0;
     this.backpackViews.forEach((c, i) => {
       c.removeAll(true);
+      c.setVisible(hasItems);
       const owned = run.items[i];
       if (!owned) {
         c.add(roundRect(this, 0, 0, 32, 32, 0x232a4a, 1, 8).setStroke(2, 0x3a4470));
@@ -1330,9 +1670,37 @@ export class BattleScene extends Phaser.Scene {
     });
   }
 
+  /** Kleine Feier, wenn ein Familien-Bonus angeht (beim allerersten Mal mit „Neu!“-Karte). */
+  private celebrateFamilies(counts: ReturnType<Run['familyCounts']>): void {
+    for (const trait of TRAITS) {
+      const on = traitBonus(trait, counts) > 0;
+      const was = this.activeFamilies.has(trait.family);
+      if (on && !was && this.phase === 'camp') {
+        const toast = text(this, 360, 470, t('hint.familyOn', { family: familyName(trait.family), text: traitEffectText(trait, counts) }), 36, '#ffcf6e', true)
+          .setOrigin(0.5).setDepth(35).setShadow(0, 3, '#000000', 6, false, true);
+        this.tweens.add({ targets: toast, scale: { from: 0.4, to: 1 }, duration: 350, ease: 'Back.out' });
+        this.tweens.add({ targets: toast, alpha: 0, y: 420, delay: 1500, duration: 500, onComplete: () => toast.destroy() });
+        this.sparks(360, 470, 12);
+        const cards = this.newRuleCard('family');
+        if (cards.length > 0) this.time.delayedCall(900, () => !this.modal && this.phase === 'camp' && this.showNewCards(cards));
+      }
+      if (on) this.activeFamilies.add(trait.family);
+      else this.activeFamilies.delete(trait.family);
+    }
+  }
+
   private setHint(value: string): void {
+    // Ohne eigene Nachricht zeigt der Hinweis den nächsten Schritt für Neulinge (falls aktiv).
+    if (!value && this.phase === 'camp') value = this.coachStep()?.text ?? '';
     this.hint.setText(value);
-    this.hint.setY(FIELD_BOTTOM - 20 - this.hint.height / 2);
+    this.positionHint();
+  }
+
+  /** Hinweis unten auf der Wiese; zeigt der Pfeil auf die Bank, rückt er etwas höher. */
+  private positionHint(): void {
+    this.hint.setVisible(!this.infoPanel?.visible);
+    const lift = this.coachArrow.visible && this.coachArrow.y < SHOP_TOP ? 60 : 0;
+    this.hint.setY(FIELD_BOTTOM - 20 - lift - this.hint.height / 2);
   }
 
   private floatText(x: number, y: number, value: string, color: string): void {
