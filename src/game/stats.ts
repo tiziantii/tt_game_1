@@ -41,10 +41,12 @@ export function allyStats(
   }
 
   if (inAura) {
-    const e = hero.aura.effect;
-    if (e.kind === 'damage') damageMul *= 1 + e.bonus;
-    if (e.kind === 'range') rangeMul *= 1 + e.bonus;
-    if (e.kind === 'speed') speedBonus += e.bonus;
+    // Die Aura des Helden, dazu Extra-Wirkungen aus Talenten (siehe heroes.ts)
+    for (const e of [hero.aura.effect, ...mods.auraExtra]) {
+      if (e.kind === 'damage') damageMul *= 1 + e.bonus;
+      if (e.kind === 'range') rangeMul *= 1 + e.bonus;
+      if (e.kind === 'speed') speedBonus += e.bonus;
+    }
   }
 
   return {
@@ -60,4 +62,9 @@ export function auraRadius(hero: Hero, mods: Modifiers): number {
 
 export function specialCooldown(hero: Hero, mods: Modifiers): number {
   return Math.round(hero.special.cooldownMs * Math.max(0.4, 1 - mods.specialCooldown));
+}
+
+/** Schaden des Helden selbst (Grundwert × Gegenstände × Heldenstufe). */
+export function heroDamage(hero: Hero, mods: Modifiers): number {
+  return Math.round(hero.attack.damage * (1 + mods.damage + mods.heroDamage));
 }

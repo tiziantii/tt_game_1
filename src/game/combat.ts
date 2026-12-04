@@ -1,21 +1,34 @@
 import { allyById } from './allies';
-import { ENEMIES, type EnemyId, type EnemyType } from './enemies';
+import { ENEMIES, FIRE_BITE_MS, GLUT_DROP_CHANCE, type EnemyId, type EnemyType } from './enemies';
 import type { Hero } from './heroes';
 import { CHEST_CHANCE, type ChestKind, type Modifiers } from './items';
-import { FIRE, pathLength, pointAt, type Point } from './map';
+import { FIRE, SPAWN_Y, type Point } from './map';
 import type { Run } from './run';
-import { allyStats, auraRadius, specialCooldown } from './stats';
-import { waveSpawns, type Spawn } from './waves';
+import { allyStats, auraRadius, heroDamage, specialCooldown } from './stats';
+import { WAVE_SECONDS, waveSpawns, type Spawn } from './waves';
 
 // Der Kampf einer Welle, ganz ohne Grafik. Die Szene ruft step() ca. 60-mal pro
 // Sekunde auf und zeichnet, was hier passiert. Die Balancing-Simulation nutzt
 // genau denselben Code, nur ohne Bildschirm.
+//
+// So läuft eine Welle:
+//  - Die Gegner kommen als Masse oben aus dem Wald und laufen direkt zum Feuer.
+//    Sie weichen Hindernissen und Verbündeten aus und drängeln sich aneinander vorbei.
+//  - Am Feuer angekommen pusten sie (einmal pro Sekunde), bis sie geplatzt sind.
+//  - Das Lagerfeuer wehrt sich mit seiner Funkenschleuder.
+//  - Nach WAVE_SECONDS Sekunden schlafen alle übrigen Gegner ein. Ein Boss muss
+//    aber besiegt werden, bevor die Welle endet.
+
+/** So nah muss ein Gegner ans Feuer, um zu pusten (plus seine halbe Größe). */
+export const FIRE_REACH = 58;
+/** Die Funkenschleuder des Lagerfeuers. */
+export const TURRET = { range: 240, damage: 8, cooldownMs: 1100 };
+/** Verbündete sind für Gegner ein Hindernis mit diesem Radius. */
+export const ALLY_BLOCK_RADIUS = 24;
 
 export interface EnemyState {
   id: number;
   type: EnemyType;
-  dist: number;
-  length: number;
   hp: number;
   maxHp: number;
   sleepUntil: number;
@@ -23,29 +36,45 @@ export interface EnemyState {
   slowFactor: number;
   x: number;
   y: number;
-  route: Point[]; // der Weg, dem dieser Gegner folgt
+  atFire: boolean;
+  biteAt: number; // wann er das nächste Mal pusten darf
+  facing: -1 | 1; // läuft gerade nach links (-1) oder rechts (1), für die Grafik
 }
+
+export type ShotSource = 'ally' | 'hero' | 'fire';
 
 export type CombatEvent =
   | { kind: 'spawn'; enemy: EnemyState }
-  | { kind: 'shot'; from: Point; to: Point; uid: number | null }
+  | { kind: 'shot'; from: Point; to: Point; uid: number | null; source: ShotSource }
+  | { kind: 'hit'; enemy: EnemyState }
   | { kind: 'splash'; at: Point; radius: number }
-  | { kind: 'popped'; enemy: EnemyState }
-  | { kind: 'leaked'; enemy: EnemyState; revived: boolean }
+  | { kind: 'popped'; enemy: EnemyState; glut: number }
+  | { kind: 'bite'; enemy: EnemyState; revived: boolean }
+  | { kind: 'asleep'; enemy: EnemyState }
   | { kind: 'chest'; at: Point; chest: ChestKind }
-  | { kind: 'special'; at: Point; radius: number };
+  | { kind: 'special'; at: Point; radius: number; healed: number };
+
+interface Blocker extends Point {
+  r: number;
+}
+
+const CELL = 48;
 
 export class Battle {
   time = 0;
   enemies: EnemyState[] = [];
   heroPos: Point;
   specialReadyAt = 0;
+  /** Ist die Welle vorbei (Zeit um und kein Boss mehr da, oder alle Gegner weg)? */
+  done = false;
   private queue: Spawn[];
   private cooldowns = new Map<number, number>();
   private heroCooldown = 0;
+  private turretCooldown = 0;
   private nextId = 1;
   private mods: Modifiers;
   private aura: number;
+  private blockers: Blocker[];
 
   constructor(
     private run: Run,
@@ -54,15 +83,24 @@ export class Battle {
     heroPos: Point,
     specialReadyAt = 0,
   ) {
-    this.queue = waveSpawns(wave, run.roster);
+    this.queue = waveSpawns(wave, run.roster, run.rng);
     this.mods = run.mods;
     this.aura = auraRadius(hero, this.mods);
     this.heroPos = { ...heroPos };
     this.specialReadyAt = specialReadyAt;
+    this.blockers = [
+      ...run.layout.obstacles,
+      ...run.board.map((u) => ({ x: u.x, y: u.y, r: ALLY_BLOCK_RADIUS })),
+    ];
   }
 
-  get done(): boolean {
-    return this.queue.length === 0 && this.enemies.length === 0;
+  /** Restzeit der Welle in Sekunden (0 = vorbei, Boss muss aber noch weg). */
+  get timeLeft(): number {
+    return Math.max(0, WAVE_SECONDS - this.time / 1000);
+  }
+
+  get bossAlive(): boolean {
+    return this.enemies.some((e) => e.type.boss) || this.queue.some((s) => ENEMIES[s.enemy].boss);
   }
 
   get specialReady(): boolean {
@@ -75,27 +113,142 @@ export class Battle {
 
   step(dtMs: number): CombatEvent[] {
     const events: CombatEvent[] = [];
+    if (this.done) return events;
     this.time += dtMs;
 
-    while (this.queue.length > 0 && this.queue[0].delayMs <= this.time) events.push(this.spawn(this.queue.shift()!));
-
-    // Gegner laufen
-    for (const e of [...this.enemies]) {
-      if (this.time >= e.sleepUntil) {
-        const slow = this.time < e.slowUntil ? e.slowFactor : 1;
-        e.dist += (e.type.speed * slow * dtMs) / 1000;
-      }
-      const p = pointAt(e.route, e.dist);
-      e.x = p.x;
-      e.y = p.y;
-      if (e.dist >= e.length) {
-        const revived = this.run.hitFire(e.type.fireDamage);
-        this.enemies = this.enemies.filter((x) => x !== e);
-        events.push({ kind: 'leaked', enemy: e, revived });
-      }
+    const spawnUntil = WAVE_SECONDS * 1000;
+    while (this.queue.length > 0 && this.queue[0].delayMs <= this.time && this.time < spawnUntil) {
+      events.push(this.spawn(this.queue.shift()!));
     }
 
-    // Verbündete greifen an
+    this.moveEnemies(dtMs, events);
+    this.alliesAttack(dtMs, events);
+    this.heroAttacks(dtMs, events);
+    this.turretShoots(dtMs, events);
+
+    // Ende der Welle
+    const timeUp = this.time >= spawnUntil;
+    if (timeUp && !this.bossAlive) {
+      for (const e of this.enemies) events.push({ kind: 'asleep', enemy: e });
+      this.enemies = [];
+      this.queue = [];
+      this.done = true;
+    } else if (this.enemies.length === 0 && this.queue.length === 0) {
+      this.done = true; // alle Gegner früh besiegt: gut gemacht!
+    }
+    return events;
+  }
+
+  // ---------- Bewegung der Gegner ----------
+
+  private moveEnemies(dtMs: number, events: CombatEvent[]): void {
+    for (const e of [...this.enemies]) {
+      if (this.time < e.sleepUntil) continue;
+      const dx = FIRE.x - e.x;
+      const dy = FIRE.y - e.y;
+      const d = Math.hypot(dx, dy) || 1;
+      if (d <= FIRE_REACH + e.type.size * 0.5) {
+        e.atFire = true;
+        if (this.time >= e.biteAt) {
+          e.biteAt = this.time + FIRE_BITE_MS;
+          const revived = this.run.hitFire(e.type.fireDamage);
+          events.push({ kind: 'bite', enemy: e, revived });
+        }
+        continue;
+      }
+      e.atFire = false;
+      let sx = dx / d;
+      let sy = dy / d;
+      if (!e.type.flying) {
+        // Um Hindernisse und Verbündete herumlaufen: seitlich ausweichen, wenn etwas im Weg ist.
+        for (const b of this.blockers) {
+          const ox = e.x - b.x;
+          const oy = e.y - b.y;
+          const od = Math.hypot(ox, oy) || 1;
+          const clear = b.r + e.type.size * 0.6 + 36;
+          if (od >= clear) continue;
+          const w = (clear - od) / 36;
+          const ahead = -(ox * sx + oy * sy) / od > 0;
+          let tx = -oy / od;
+          let ty = ox / od;
+          if (tx * sx + ty * sy < 0 || (Math.abs(tx * sx + ty * sy) < 0.05 && e.id % 2 === 0)) {
+            tx = -tx;
+            ty = -ty;
+          }
+          const side = ahead ? 1.6 : 0.4;
+          sx += tx * w * side + (ox / od) * w * 0.5;
+          sy += ty * w * side + (oy / od) * w * 0.5;
+        }
+        const len = Math.hypot(sx, sy) || 1;
+        sx /= len;
+        sy /= len;
+      }
+      const slow = this.time < e.slowUntil ? e.slowFactor : 1;
+      const step = (e.type.speed * slow * dtMs) / 1000;
+      e.x += sx * step;
+      e.y += sy * step;
+      if (Math.abs(sx) > 0.2) e.facing = sx < 0 ? -1 : 1;
+      if (!e.type.flying) this.pushOutOfBlockers(e);
+    }
+    this.separate();
+  }
+
+  /** Niemand läuft durch Steine oder Verbündete hindurch. */
+  private pushOutOfBlockers(e: EnemyState): void {
+    for (const b of this.blockers) {
+      const ox = e.x - b.x;
+      const oy = e.y - b.y;
+      const od = Math.hypot(ox, oy) || 1;
+      const min = b.r + e.type.size * 0.6;
+      if (od < min) {
+        e.x = b.x + (ox / od) * min;
+        e.y = b.y + (oy / od) * min;
+      }
+    }
+  }
+
+  /** Gegner drängeln, aber stehen nicht übereinander (schnelles Raster statt alle-gegen-alle). */
+  private separate(): void {
+    const grid = new Map<number, EnemyState[]>();
+    const key = (cx: number, cy: number) => cx * 4096 + cy;
+    for (const e of this.enemies) {
+      if (e.type.flying) continue;
+      const k = key(Math.floor(e.x / CELL) + 100, Math.floor(e.y / CELL) + 100);
+      const list = grid.get(k);
+      if (list) list.push(e);
+      else grid.set(k, [e]);
+    }
+    for (const e of this.enemies) {
+      if (e.type.flying) continue;
+      const cx = Math.floor(e.x / CELL) + 100;
+      const cy = Math.floor(e.y / CELL) + 100;
+      for (let gx = cx - 1; gx <= cx + 1; gx++)
+        for (let gy = cy - 1; gy <= cy + 1; gy++) {
+          const list = grid.get(key(gx, gy));
+          if (!list) continue;
+          for (const o of list) {
+            if (o.id <= e.id) continue;
+            const ox = o.x - e.x;
+            const oy = o.y - e.y;
+            const od = Math.hypot(ox, oy) || 0.01;
+            const min = (e.type.size + o.type.size) * 0.7;
+            if (od >= min) continue;
+            const push = (min - od) / 2;
+            // Große Gegner (Bosse) lassen sich kaum schieben.
+            const we = o.type.size / (e.type.size + o.type.size);
+            const wo = 1 - we;
+            e.x -= (ox / od) * push * we * 2;
+            e.y -= (oy / od) * push * we * 2;
+            o.x += (ox / od) * push * wo * 2;
+            o.y += (oy / od) * push * wo * 2;
+          }
+        }
+    }
+  }
+
+  // ---------- Angriffe ----------
+
+  private alliesAttack(dtMs: number, events: CombatEvent[]): void {
     const counts = this.run.familyCounts();
     for (const placed of this.run.board) {
       const ally = allyById(placed.allyId);
@@ -108,7 +261,7 @@ export class Battle {
       const target = this.findTarget(pos, stats.range);
       if (!target) continue;
       this.cooldowns.set(placed.uid, stats.cooldownMs);
-      events.push({ kind: 'shot', from: pos, to: { x: target.x, y: target.y }, uid: placed.uid });
+      events.push({ kind: 'shot', from: pos, to: { x: target.x, y: target.y }, uid: placed.uid, source: 'ally' });
       const ab = ally.ability;
       if (ab.kind === 'splash') {
         events.push({ kind: 'splash', at: { x: target.x, y: target.y }, radius: ab.radius });
@@ -122,32 +275,54 @@ export class Battle {
         this.hit(target, stats.damage, events);
       }
     }
+  }
 
-    // Held greift an
+  private heroAttacks(dtMs: number, events: CombatEvent[]): void {
     this.heroCooldown -= dtMs;
-    if (this.heroCooldown <= 0) {
-      const target = this.findTarget(this.heroPos, this.hero.attack.range);
-      if (target) {
-        this.heroCooldown = this.hero.attack.cooldownMs;
-        events.push({ kind: 'shot', from: { ...this.heroPos }, to: { x: target.x, y: target.y }, uid: null });
-        this.hit(target, Math.round(this.hero.attack.damage * (1 + this.mods.damage)), events);
-      }
+    if (this.heroCooldown > 0) return;
+    const target = this.findTarget(this.heroPos, this.hero.attack.range);
+    if (!target) return;
+    this.heroCooldown = this.hero.attack.cooldownMs;
+    events.push({ kind: 'shot', from: { ...this.heroPos }, to: { x: target.x, y: target.y }, uid: null, source: 'hero' });
+    const damage = heroDamage(this.hero, this.mods);
+    if (this.mods.heroSplash > 0) {
+      events.push({ kind: 'splash', at: { x: target.x, y: target.y }, radius: this.mods.heroSplash });
+      for (const e of this.enemiesNear(target, this.mods.heroSplash)) this.hit(e, damage, events);
+    } else {
+      this.hit(target, damage, events);
     }
-    return events;
+  }
+
+  private turretShoots(dtMs: number, events: CombatEvent[]): void {
+    this.turretCooldown -= dtMs;
+    if (this.turretCooldown > 0) return;
+    const target = this.findTarget(FIRE, TURRET.range);
+    if (!target) return;
+    this.turretCooldown = TURRET.cooldownMs;
+    events.push({ kind: 'shot', from: { x: FIRE.x, y: FIRE.y - 30 }, to: { x: target.x, y: target.y }, uid: null, source: 'fire' });
+    this.hit(target, Math.round(TURRET.damage * (1 + this.mods.turretDamage)), events);
   }
 
   useSpecial(): CombatEvent[] {
     if (!this.specialReady) return [];
     this.specialReadyAt = this.time + specialCooldown(this.hero, this.mods);
     const effect = this.hero.special.effect;
-    const events: CombatEvent[] = [{ kind: 'special', at: { ...this.heroPos }, radius: effect.radius }];
+    const healed = Math.min(this.mods.specialHeal, this.run.fireMax - this.run.fire);
+    this.run.fire += Math.max(0, healed);
+    const events: CombatEvent[] = [{ kind: 'special', at: { ...this.heroPos }, radius: effect.radius, healed: Math.max(0, healed) }];
     for (const e of this.enemiesNear(this.heroPos, effect.radius)) {
       if (e.type.boss && effect.kind === 'sleep') {
         e.sleepUntil = this.time + effect.seconds * 400; // Bosse sind nur kurz müde
         continue;
       }
       if (effect.kind === 'shockwave') {
-        e.dist = Math.max(0, e.dist - effect.pushBack);
+        // vom Helden weg schubsen (Bosse nur ein bisschen)
+        const ox = e.x - this.heroPos.x;
+        const oy = e.y - this.heroPos.y;
+        const od = Math.hypot(ox, oy) || 1;
+        const push = effect.pushBack * (e.type.boss ? 0.3 : 1);
+        e.x += (ox / od) * push;
+        e.y += (oy / od) * push;
         this.hit(e, effect.damage, events);
       } else {
         e.sleepUntil = this.time + effect.seconds * 1000;
@@ -163,9 +338,14 @@ export class Battle {
   /** Gegner in Reichweite, der dem Feuer am nächsten ist. */
   private findTarget(from: Point, range: number): EnemyState | null {
     let best: EnemyState | null = null;
+    let bestD = Infinity;
     for (const e of this.enemies) {
       if (Math.hypot(e.x - from.x, e.y - from.y) > range) continue;
-      if (!best || e.dist / e.length > best.dist / best.length) best = e;
+      const d = Math.hypot(e.x - FIRE.x, e.y - FIRE.y);
+      if (d < bestD) {
+        best = e;
+        bestD = d;
+      }
     }
     return best;
   }
@@ -173,10 +353,14 @@ export class Battle {
   private hit(e: EnemyState, damage: number, events: CombatEvent[]): void {
     if (!this.enemies.includes(e)) return;
     e.hp -= Math.max(1, damage - e.type.armor);
-    if (e.hp > 0) return;
-    this.run.glut += e.type.reward;
+    if (e.hp > 0) {
+      events.push({ kind: 'hit', enemy: e });
+      return;
+    }
+    const glut = e.type.reward + (!e.type.boss && this.run.rng() < GLUT_DROP_CHANCE ? 1 : 0);
+    this.run.glut += glut;
     this.enemies = this.enemies.filter((x) => x !== e);
-    events.push({ kind: 'popped', enemy: e });
+    events.push({ kind: 'popped', enemy: e, glut });
     // Kisten: Bosse immer Gold, normale Gegner manchmal Holz
     if (e.type.boss) {
       this.run.chests.push('gold');
@@ -187,37 +371,33 @@ export class Battle {
     }
     // Schneeball-Troll zerfällt in 3 kleine
     if (e.type.splitInto) {
+      const id = e.type.splitInto as EnemyId;
       for (let i = 0; i < 3; i++) {
-        events.push(this.spawnAt(e.type.splitInto as EnemyId, e.route, Math.max(0, e.dist - i * 25), e.maxHp / 10 / ENEMIES[e.type.splitInto as EnemyId].hp));
+        events.push(this.spawnAt(id, e.x + (i - 1) * 30, e.y - 10, e.maxHp / 10 / ENEMIES[id].hp));
       }
     }
   }
 
   private spawn(s: Spawn): CombatEvent {
-    const type = ENEMIES[s.enemy];
-    const path = this.run.layout.paths[s.path];
-    // Fliegende Gegner nehmen die Abkürzung direkt zum Feuer.
-    const route = type.flying ? [pointAt(path, 0), { ...FIRE }] : path;
-    return this.spawnAt(s.enemy, route, 0, s.hpMul);
+    return this.spawnAt(s.enemy, s.x, SPAWN_Y, s.hpMul);
   }
 
-  private spawnAt(id: EnemyId, route: Point[], dist: number, hpMul: number): CombatEvent {
+  private spawnAt(id: EnemyId, x: number, y: number, hpMul: number): CombatEvent {
     const type: EnemyType = ENEMIES[id];
-    const start = pointAt(route, dist);
     const hp = Math.max(1, Math.round(type.hp * hpMul));
     const enemy: EnemyState = {
       id: this.nextId++,
       type,
-      dist,
-      length: pathLength(route),
       hp,
       maxHp: hp,
       sleepUntil: 0,
       slowUntil: 0,
       slowFactor: 1,
-      x: start.x,
-      y: start.y,
-      route,
+      x,
+      y,
+      atFire: false,
+      biteAt: this.time,
+      facing: x < FIRE.x ? 1 : -1,
     };
     this.enemies.push(enemy);
     return { kind: 'spawn', enemy };

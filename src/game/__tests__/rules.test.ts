@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { ALLIES, POOL_SIZE, allyById, drawPool } from '../allies';
 import { HEROES, heroById } from '../heroes';
-import { FIELD, FIRE, PATH_MIN_LENGTH, canPlace, distanceToPath, generateLayout, pathLength, pointAt, type Layout, type Point } from '../map';
+import { FIELD, FIRE, FOREST_EDGE, canPlace, generateLayout, type Layout, type Point } from '../map';
 import { seededRng } from '../rng';
-import { BENCH_SIZE, EXP_BUY_COST, EXP_PER_WAVE, EXP_TO_NEXT, Run, START_GLUT } from '../run';
+import { BENCH_SIZE, EXP_BUY_AMOUNT, EXP_BUY_COST, EXP_PER_WAVE, EXP_TO_NEXT, REROLL_COST, Run, START_FIRE, START_GLUT } from '../run';
 import { allyStats } from '../stats';
 import { TRAITS, countFamilies, nextTier, traitBonus, traitEffectText } from '../traits';
-import { TOTAL_WAVES, isBossWave, waveSpawns, waveTotalHp } from '../waves';
+import { TOTAL_WAVES, WAVE_SECONDS, enemyCount, interest, waveSpawns } from '../waves';
 import { ENEMIES } from '../enemies';
 import { BACKPACK_SIZE, chestChoices, type OwnedItem } from '../items';
 
@@ -78,20 +78,20 @@ describe('Laden, Bank und Aufstellung', () => {
     expect(run.shop).toEqual(['bogen', 'bogen', 'bogen']);
     const result = run.buy(0);
     expect(result.ok).toBe(true);
-    expect(run.bench[0]).toMatchObject({ allyId: 'bogen', level: 1 });
+    expect(run.bench[0]).toMatchObject({ allyId: 'bogen', level: 1, copies: 1 });
     expect(run.board).toHaveLength(0);
-    expect(run.glut).toBe(START_GLUT - 3);
+    expect(run.glut).toBe(START_GLUT - 1);
   });
 
   it('verweigert den Kauf ohne genug Glut', () => {
     const run = bogenRun();
-    run.glut = 1;
+    run.glut = 0;
     expect(run.buy(0)).toEqual({ ok: false, reason: 'zu-teuer' });
   });
 
   it('volle Bank: kein Kauf, Glut bleibt', () => {
     const run = new Run('ritterin', fixedRng([0]), { layout: testLayout, pool: ['speer'] });
-    for (let i = 0; i < BENCH_SIZE; i++) run.bench[i] = { uid: 100 + i, allyId: i % 2 ? 'wolf' : 'turm', level: 1 };
+    for (let i = 0; i < BENCH_SIZE; i++) run.bench[i] = { uid: 100 + i, allyId: i % 2 ? 'wolf' : 'turm', level: 1, copies: 1 };
     const before = run.glut;
     expect(run.buy(0)).toEqual({ ok: false, reason: 'bank-voll' });
     expect(run.glut).toBe(before);
@@ -102,11 +102,11 @@ describe('Laden, Bank und Aufstellung', () => {
     run.glut = 20;
     run.buy(0);
     run.buy(1);
-    for (let i = 2; i < BENCH_SIZE; i++) run.bench[i] = { uid: 100 + i, allyId: 'wolf', level: 1 };
+    for (let i = 2; i < BENCH_SIZE; i++) run.bench[i] = { uid: 100 + i, allyId: 'wolf', level: 1, copies: 1 };
     expect(run.wouldMerge(2)).toBe(true);
     const result = run.buy(2);
     expect(result).toMatchObject({ ok: true, merged: 2 });
-    expect(run.allUnits().filter((u) => u.allyId === 'bogen')).toEqual([{ uid: expect.any(Number), allyId: 'bogen', level: 2 }]);
+    expect(run.allUnits().filter((u) => u.allyId === 'bogen')).toEqual([{ uid: expect.any(Number), allyId: 'bogen', level: 2, copies: 3 }]);
   });
 
   it('die verschmolzene Einheit bleibt auf der Wiese stehen', () => {
@@ -135,8 +135,8 @@ describe('Laden, Bank und Aufstellung', () => {
 
   it('Teamgröße = Level: auf Level 1 nur ein Verbündeter auf der Wiese', () => {
     const run = new Run('ritterin', fixedRng([0]), { layout: testLayout, pool: ['bogen'] });
-    run.bench[0] = { uid: 50, allyId: 'speer', level: 1 };
-    run.bench[1] = { uid: 51, allyId: 'wolf', level: 1 };
+    run.bench[0] = { uid: 50, allyId: 'speer', level: 1, copies: 1 };
+    run.bench[1] = { uid: 51, allyId: 'wolf', level: 1, copies: 1 };
     expect(run.teamSize).toBe(1);
     expect(run.place(50, spotFor(run, 50))).toBe('ok');
     expect(run.place(51, spotFor(run, 51))).toBe('team-voll');
@@ -145,23 +145,24 @@ describe('Laden, Bank und Aufstellung', () => {
     expect(run.place(51, spotFor(run, 51))).toBe('ok');
   });
 
-  it('nicht auf den Weg und nicht ins Feuer stellen', () => {
+  it('nicht auf Steine, nicht an den Waldrand und nicht ins Feuer stellen', () => {
     const run = bogenRun();
-    run.bench[0] = { uid: 50, allyId: 'speer', level: 1 };
-    const onPath = testLayout.paths[0][1];
-    expect(run.place(50, onPath)).toBe('kein-platz');
+    run.bench[0] = { uid: 50, allyId: 'speer', level: 1, copies: 1 };
+    const rock = testLayout.obstacles[0];
+    expect(run.place(50, rock)).toBe('kein-platz');
+    expect(run.place(50, { x: 360, y: FOREST_EDGE - 10 })).toBe('kein-platz');
     expect(run.place(50, { ...FIRE })).toBe('kein-platz');
     expect(run.bench[0]).not.toBeNull();
   });
 
   it('zurück auf die Bank, und Tauschen mit einem Bankplatz', () => {
     const run = bogenRun();
-    run.bench[0] = { uid: 50, allyId: 'speer', level: 1 };
-    run.bench[1] = { uid: 51, allyId: 'wolf', level: 1 };
+    run.bench[0] = { uid: 50, allyId: 'speer', level: 1, copies: 1 };
+    run.bench[1] = { uid: 51, allyId: 'wolf', level: 1, copies: 1 };
     const spot = spotFor(run, 50);
     run.place(50, spot);
     expect(run.toBench(50, 1)).toBe(true);
-    expect(run.board).toEqual([{ uid: 51, allyId: 'wolf', level: 1, x: spot.x, y: spot.y }]);
+    expect(run.board).toEqual([{ uid: 51, allyId: 'wolf', level: 1, copies: 1, x: spot.x, y: spot.y }]);
     expect(run.bench[1]?.uid).toBe(50);
   });
 
@@ -170,13 +171,13 @@ describe('Laden, Bank und Aufstellung', () => {
     expect(run.rerollCost()).toBe(0);
     expect(run.reroll()).toBe(true);
     expect(run.glut).toBe(START_GLUT);
-    expect(run.rerollCost()).toBe(2);
+    expect(run.rerollCost()).toBe(REROLL_COST);
     run.endWave();
-    expect(run.rerollCost()).toBe(2); // auch nach der Welle nicht wieder gratis
+    expect(run.rerollCost()).toBe(REROLL_COST); // auch nach der Welle nicht wieder gratis
   });
 
   it('gesperrte Karten bleiben beim Würfeln und nach der Welle', () => {
-    const run = new Run('ritterin', fixedRng([0, 0.99]), { layout: testLayout, pool: ['bogen', 'speer', 'wolf'] });
+    const run = new Run('ritterin', fixedRng([0, 0.99]), { layout: testLayout, pool: ['bogen', 'fackel', 'eule'] });
     const kept = run.shop[1];
     expect(run.toggleLock(1)).toBe(true);
     for (let i = 0; i < 5; i++) {
@@ -204,14 +205,16 @@ describe('Laden, Bank und Aufstellung', () => {
     expect(run.level).toBe(2); // 2 EXP reichen für Level 2
     expect(run.exp).toBe(EXP_PER_WAVE - EXP_TO_NEXT[0]);
     run.glut = 10;
+    expect(run.buyExp()).toBe(0); // 3 EXP reichen noch nicht für Level 3
+    expect(run.exp).toBe(EXP_BUY_AMOUNT);
     expect(run.buyExp()).toBe(1);
     expect(run.level).toBe(3);
-    expect(run.glut).toBe(10 - EXP_BUY_COST);
+    expect(run.glut).toBe(10 - 2 * EXP_BUY_COST);
   });
 
   it('verkaufen gibt Glut zurück', () => {
     const run = bogenRun();
-    run.bench[0] = { uid: 50, allyId: 'speer', level: 1 };
+    run.bench[0] = { uid: 50, allyId: 'speer', level: 1, copies: 1 };
     expect(run.sell(50)).toBe(2);
     expect(run.bench[0]).toBeNull();
     expect(run.glut).toBe(START_GLUT + 2);
@@ -220,16 +223,16 @@ describe('Laden, Bank und Aufstellung', () => {
   it('Brunnen bringt Glut, Heilerin heilt das Feuer (nur auf der Wiese)', () => {
     const run = bogenRun();
     run.board = [
-      { uid: 1, allyId: 'brunnen', level: 1, x: 0, y: 0 },
-      { uid: 2, allyId: 'heilerin', level: 1, x: 0, y: 0 },
+      { uid: 1, allyId: 'brunnen', level: 1, copies: 1, x: 0, y: 0 },
+      { uid: 2, allyId: 'heilerin', level: 1, copies: 1, x: 0, y: 0 },
     ];
-    run.bench[0] = { uid: 3, allyId: 'brunnen', level: 1 };
+    run.bench[0] = { uid: 3, allyId: 'brunnen', level: 1, copies: 1 };
     run.fire = 10;
     const glutBefore = run.glut;
     const result = run.endWave();
-    expect(result.income).toBe(2);
+    expect(result.income).toBe(1);
     expect(run.fire).toBe(12);
-    expect(run.glut).toBe(glutBefore + result.reward + 2);
+    expect(run.glut).toBe(glutBefore + result.reward + result.interest + 1);
   });
 
   it('ist gewonnen nach der letzten Welle mit brennendem Feuer', () => {
@@ -240,22 +243,21 @@ describe('Laden, Bank und Aufstellung', () => {
 });
 
 describe('Karte und Wellen', () => {
-  it('jede Runde hat genau einen gültigen, zufälligen Weg', () => {
+  it('jede Runde hat zufällige Hindernisse und genug Platz für Verbündete', () => {
     const seen = new Set<string>();
     for (let seed = 0; seed < 50; seed++) {
       const layout = generateLayout(seededRng(seed));
-      expect(layout.paths).toHaveLength(1);
-      const path = layout.paths[0];
-      expect(pathLength(path)).toBeGreaterThanOrEqual(PATH_MIN_LENGTH);
-      expect(pointAt(path, pathLength(path) + 10)).toEqual(FIRE);
-      // es gibt genug Platz für Verbündete
+      expect(layout.obstacles.length).toBeGreaterThanOrEqual(2);
+      for (const o of layout.obstacles) {
+        expect(Math.hypot(o.x - FIRE.x, o.y - FIRE.y)).toBeGreaterThan(150);
+        expect(o.y).toBeGreaterThan(FOREST_EDGE);
+      }
       let free = 0;
       for (let y = FIELD.top; y < FIELD.bottom; y += 40) for (let x = FIELD.left; x < FIELD.right; x += 40) if (canPlace(layout, { x, y }, [])) free++;
-      expect(free).toBeGreaterThan(80);
-      expect(distanceToPath(FIRE, path)).toBe(0);
-      seen.add(JSON.stringify(path));
+      expect(free).toBeGreaterThan(150);
+      seen.add(JSON.stringify(layout));
     }
-    expect(seen.size).toBeGreaterThan(40); // fast jede Runde ein anderer Weg
+    expect(seen.size).toBeGreaterThan(45); // fast jede Runde anders
   });
 
   it('jede Runde hat eine andere Auswahl an Verbündeten, mit jeder Familie', () => {
@@ -270,12 +272,26 @@ describe('Karte und Wellen', () => {
     expect(ALLIES.length).toBeGreaterThan(POOL_SIZE);
   });
 
-  it('20 Wellen, Bosse in Welle 5, 10, 15 und 20', () => {
+  it('20 Wellen, jede bringt mehr Gegner; Bosse in Welle 5, 10, 15 und 20', () => {
     const roster = ['kobold', 'flitzer', 'kaefer'] as const;
-    for (let w = 2; w <= TOTAL_WAVES; w++) if (!isBossWave(w - 1)) expect(waveTotalHp(w, [...roster])).toBeGreaterThan(waveTotalHp(w - 1, [...roster]));
-    for (const w of [5, 10, 15, 20]) expect(waveSpawns(w, [...roster]).some((s) => ENEMIES[s.enemy].boss)).toBe(true);
-    for (const w of [4, 9, 14]) expect(waveSpawns(w, [...roster]).some((s) => ENEMIES[s.enemy].boss)).toBe(false);
-    expect(waveSpawns(TOTAL_WAVES, [...roster]).some((s) => s.enemy === 'riese')).toBe(true);
+    for (let w = 2; w <= TOTAL_WAVES; w++) expect(enemyCount(w)).toBeGreaterThan(enemyCount(w - 1));
+    for (const w of [5, 10, 15, 20]) expect(waveSpawns(w, [...roster], seededRng(w)).some((s) => ENEMIES[s.enemy].boss)).toBe(true);
+    for (const w of [4, 9, 14]) expect(waveSpawns(w, [...roster], seededRng(w)).some((s) => ENEMIES[s.enemy].boss)).toBe(false);
+    expect(waveSpawns(TOTAL_WAVES, [...roster], seededRng(1)).some((s) => s.enemy === 'riese')).toBe(true);
+  });
+
+  it('alle Gegner kommen innerhalb der Wellenzeit, verteilt über die ganze Breite', () => {
+    const spawns = waveSpawns(12, ['kobold', 'flitzer', 'kaefer'], seededRng(3));
+    expect(spawns.filter((s) => !ENEMIES[s.enemy].boss)).toHaveLength(enemyCount(12));
+    for (const s of spawns) expect(s.delayMs).toBeLessThan(WAVE_SECONDS * 1000);
+    const xs = spawns.map((s) => s.x);
+    expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(250);
+  });
+
+  it('Zinsen: je 10 gesparte Glut +1, höchstens 2', () => {
+    expect(interest(9)).toBe(0);
+    expect(interest(10)).toBe(1);
+    expect(interest(50)).toBe(2);
   });
 
   it('alle Helden haben Aura und Spezialfähigkeit', () => {
@@ -304,8 +320,8 @@ describe('Kisten und Gegenstände', () => {
   it('Gegenstände wirken: Schaden, Feuer, Verschmelzen mit 2', () => {
     const run = new Run('ritterin', fixedRng([0]), { layout: testLayout, pool: ['bogen'] });
     run.takeItem({ itemId: 'holz', rarity: 'gewoehnlich' });
-    expect(run.fireMax).toBe(22);
-    expect(run.fire).toBe(22);
+    expect(run.fireMax).toBe(START_FIRE + 2);
+    expect(run.fire).toBe(START_FIRE + 2);
     run.takeItem({ itemId: 'zwillingsfeder', rarity: 'episch' });
     run.buy(0);
     expect(run.wouldMerge(1)).toBe(true);

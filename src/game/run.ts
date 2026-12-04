@@ -1,9 +1,10 @@
-import { allyById, drawPool, type AllyType } from './allies';
+import { TIER_COPIES, allyById, drawPool, tierOdds, type AllyType, type Tier } from './allies';
 import { drawRoster, type EnemyId } from './enemies';
 import {
   BACKPACK_SIZE,
   SELL_ITEM_GLUT,
   chestChoices,
+  emptyModifiers,
   modifiersFor,
   type ChestKind,
   type Modifiers,
@@ -13,7 +14,7 @@ import { canPlace, generateLayout, type Layout, type Point } from './map';
 import type { Rng } from './rng';
 import type { UnitLevel } from './stats';
 import { countFamilies, type FamilyCounts } from './traits';
-import { TOTAL_WAVES, waveReward } from './waves';
+import { TOTAL_WAVES, interest, waveReward } from './waves';
 
 // Der Zustand eines Laufs (ohne Grafik): Glut, Feuer, Level, Laden, Bank, Aufstellung, Rucksack.
 //
@@ -23,16 +24,20 @@ import { TOTAL_WAVES, waveReward } from './waves';
 //    hängt vom Level ab (Level 1 = 1 Verbündeter, Level 2 = 2, …).
 //  - Level steigt durch EXP: jede Welle gibt EXP, und man kann EXP mit Glut kaufen.
 //  - Hat man 3 gleiche (egal ob Bank oder Wiese), verschmelzen sie zu einer höheren Stufe.
+//  - Der Laden zieht aus einem gemeinsamen Beutel mit begrenzten Kopien (siehe allies.ts).
+//    Welche Seltenheit kommt, hängt vom Level ab.
 
-export const START_GLUT = 8;
-export const START_FIRE = 20;
+export const START_GLUT = 3;
+export const START_FIRE = 30;
 export const SHOP_SIZE = 3;
-export const REROLL_COST = 2;
+export const REROLL_COST = 1;
 export const BENCH_SIZE = 6;
 export const MAX_LEVEL = 8;
 export const EXP_PER_WAVE = 2;
-export const EXP_BUY_COST = 4; // Glut
-export const EXP_BUY_AMOUNT = 4;
+export const EXP_BUY_COST = 3; // Glut
+export const EXP_BUY_AMOUNT = 3;
+/** So viel Glut gibt es, wenn man eine Kiste überspringt. */
+export const SKIP_CHEST_GLUT = 1;
 /** EXP, die man braucht, um von Level n auf n+1 zu kommen (Index 0 = von 1 auf 2). */
 export const EXP_TO_NEXT = [2, 4, 8, 12, 18, 26, 34] as const;
 
@@ -40,6 +45,8 @@ export interface Unit {
   uid: number;
   allyId: string;
   level: UnitLevel;
+  /** Wie viele Kopien aus dem Beutel in dieser Einheit stecken (★ = 1, ★★ = 3, ★★★ = 9). */
+  copies: number;
 }
 
 export interface BoardUnit extends Unit, Point {}
@@ -52,11 +59,13 @@ export interface RunOptions {
   layout?: Layout;
   pool?: string[];
   roster?: EnemyId[];
+  /** Rundenübergreifende Boni (Heldenstufe, Talente, Werkstatt), siehe meta.ts. */
+  base?: Modifiers;
 }
 
 export class Run {
-  glut = START_GLUT;
-  fire = START_FIRE;
+  glut: number;
+  fire: number;
   wave = 0; // Anzahl abgeschlossener Wellen
   level = 1;
   exp = 0; // EXP im aktuellen Level
@@ -73,6 +82,7 @@ export class Run {
   readonly layout: Layout;
   readonly pool: string[];
   readonly roster: EnemyId[];
+  readonly base: Modifiers;
   private nextUid = 1;
 
   constructor(
@@ -83,13 +93,16 @@ export class Run {
     this.layout = options.layout ?? generateLayout(rng);
     this.pool = options.pool ?? drawPool(rng);
     this.roster = options.roster ?? drawRoster(rng);
+    this.base = options.base ?? emptyModifiers();
+    this.glut = START_GLUT + this.base.startGlut;
+    this.fire = this.fireMax;
     this.rollShop();
   }
 
   // ---------- allgemein ----------
 
   get mods(): Modifiers {
-    return modifiersFor(this.items);
+    return modifiersFor(this.items, this.base);
   }
 
   get fireMax(): number {
@@ -145,10 +158,56 @@ export class Run {
 
   // ---------- Laden ----------
 
+  /** Wie viele Kopien dieses Verbündeten noch im Beutel sind. */
+  remainingCopies(allyId: string): number {
+    if (!this.pool.includes(allyId)) return 0;
+    const owned = this.allUnits().filter((u) => u.allyId === allyId).reduce((sum, u) => sum + u.copies, 0);
+    const inShop = this.shop.filter((id) => id === allyId).length;
+    return Math.max(0, TIER_COPIES[allyById(allyId).tier] - owned - inShop);
+  }
+
+  /** Eine Karte aus dem Beutel ziehen: erst die Seltenheit (nach Level), dann die Einheit. */
+  private drawCard(): string | null {
+    const byTier = new Map<Tier, { id: string; left: number }[]>();
+    for (const id of this.pool) {
+      const left = this.remainingCopies(id);
+      if (left <= 0) continue;
+      const tier = allyById(id).tier;
+      byTier.set(tier, [...(byTier.get(tier) ?? []), { id, left }]);
+    }
+    const odds = tierOdds(this.level);
+    const tiers = ([1, 2, 3] as Tier[]).filter((t) => byTier.has(t) && odds[t - 1] > 0);
+    // Ist eine Seltenheit leer, rutscht ihre Chance auf die anderen.
+    const choices = tiers.length > 0 ? tiers : ([1, 2, 3] as Tier[]).filter((t) => byTier.has(t));
+    if (choices.length === 0) return null;
+    const weights = choices.map((t) => (tiers.length > 0 ? odds[t - 1] : 1));
+    let r = this.rng() * weights.reduce((a, b) => a + b, 0);
+    let tier = choices[choices.length - 1];
+    for (let i = 0; i < choices.length; i++) {
+      r -= weights[i];
+      if (r < 0) {
+        tier = choices[i];
+        break;
+      }
+    }
+    const units = byTier.get(tier)!;
+    let pick = this.rng() * units.reduce((a, u) => a + u.left, 0);
+    for (const u of units) {
+      pick -= u.left;
+      if (pick < 0) return u.id;
+    }
+    return units[units.length - 1].id;
+  }
+
   rollShop(): void {
-    this.shop = Array.from({ length: SHOP_SIZE }, (_, i) =>
-      this.locked[i] && this.shop[i] ? this.shop[i] : this.pool[Math.floor(this.rng() * this.pool.length)],
-    );
+    // Nicht gesperrte Karten gehen zurück in den Beutel, dann wird neu gezogen.
+    this.shop = Array.from({ length: SHOP_SIZE }, (_, i) => (this.locked[i] ? (this.shop[i] ?? null) : null));
+    for (let i = 0; i < SHOP_SIZE; i++) {
+      if (this.shop[i] === null) {
+        this.locked[i] = false;
+        this.shop[i] = this.drawCard();
+      }
+    }
   }
 
   /** Karte sperren oder entsperren. Gibt den neuen Zustand zurück. */
@@ -201,7 +260,7 @@ export class Run {
     this.glut -= ally.cost;
     this.shop[index] = null;
     this.locked[index] = false;
-    const unit: Unit = { uid: this.nextUid++, allyId, level: 1 };
+    const unit: Unit = { uid: this.nextUid++, allyId, level: 1, copies: 1 };
     if (merge) {
       const result = this.mergeWith(unit);
       return { ok: true, uid: result.uid, merged: result.level };
@@ -227,6 +286,7 @@ export class Run {
       const keep = used[0];
       for (const u of used.slice(1)) this.removeUnit(u.uid);
       if (placedOnBoard) this.removeUnit(current.uid);
+      keep.copies = used.reduce((sum, u) => sum + u.copies, current.copies);
       keep.level = (current.level + 1) as UnitLevel;
       current = keep;
       placedOnBoard = true; // `current` steht jetzt schon irgendwo
@@ -285,7 +345,7 @@ export class Run {
     }
     const onBoard = this.board.find((u) => u.uid === uid);
     if (!onBoard) return false;
-    const unit: Unit = { uid: onBoard.uid, allyId: onBoard.allyId, level: onBoard.level };
+    const unit: Unit = { uid: onBoard.uid, allyId: onBoard.allyId, level: onBoard.level, copies: onBoard.copies };
     if (target) {
       // Tauschen: die Bank-Einheit geht an den Platz auf der Wiese
       this.board = this.board.map((u) => (u.uid === uid ? { ...target, x: onBoard.x, y: onBoard.y } : u));
@@ -299,8 +359,9 @@ export class Run {
   sellValue(uid: number): number {
     const unit = this.findUnit(uid);
     if (!unit) return 0;
+    // Wie bei Auto-Battlern: ★ bringt den vollen Preis zurück, höhere Stufen etwas weniger.
     const cost = allyById(unit.allyId).cost;
-    return unit.level === 1 ? Math.max(1, cost - 1) : cost * (unit.level === 2 ? 2 : 6);
+    return Math.max(1, cost * unit.copies - (unit.level - 1));
   }
 
   sell(uid: number): number {
@@ -348,9 +409,10 @@ export class Run {
   }
 
   /** Nach einer überstandenen Welle: Belohnung, EXP, Heilung, neuer Laden. */
-  endWave(): { reward: number; healed: number; income: number; levelUps: number } {
+  endWave(): { reward: number; healed: number; income: number; interest: number; levelUps: number } {
     this.wave += 1;
     const reward = waveReward(this.wave);
+    const bonus = interest(this.glut);
     const mods = this.mods;
     let healed = 0;
     let income = mods.incomePerWave;
@@ -360,10 +422,10 @@ export class Run {
       if (ally.ability.kind === 'heal') healed += ally.ability.perWave * mul;
       if (ally.ability.kind === 'income') income += ally.ability.perWave * mul;
     }
-    this.glut += reward + income;
+    this.glut += reward + income + bonus;
     this.fire = Math.min(this.fireMax, this.fire + healed);
     const levelUps = this.gainExp(EXP_PER_WAVE);
     this.rollShop();
-    return { reward, healed, income, levelUps };
+    return { reward, healed, income, interest: bonus, levelUps };
   }
 }

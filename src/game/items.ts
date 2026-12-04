@@ -1,4 +1,5 @@
 import type { Family } from './allies';
+import type { AuraEffect } from './heroes';
 import { shuffle, type Rng } from './rng';
 
 // Gegenstände: Gegner lassen manchmal Kisten fallen, Bosse immer eine Goldkiste.
@@ -48,6 +49,13 @@ export interface Modifiers {
   mergeNeeds: number; // wie viele gleiche zum Verschmelzen nötig sind
   extraFamily: number; // zählt als +x Verbündete jeder Familie
   revives: number; // Feuer geht einmal nicht aus
+  // Ab hier: kommen vor allem von Heldenstufen und der Werkstatt (rundenübergreifend)
+  heroDamage: number; // +x Schaden für den Helden selbst
+  turretDamage: number; // +x Schaden für die Funkenschleuder am Lagerfeuer
+  startGlut: number; // mehr Glut zum Start einer Runde
+  heroSplash: number; // Heldenangriffe treffen auch Gegner in diesem Umkreis (0 = aus)
+  specialHeal: number; // Fähigkeit heilt das Feuer um so viel
+  auraExtra: AuraEffect[]; // zusätzliche Wirkungen der Aura
 }
 
 export function emptyModifiers(): Modifiers {
@@ -65,6 +73,12 @@ export function emptyModifiers(): Modifiers {
     mergeNeeds: 3,
     extraFamily: 0,
     revives: 0,
+    heroDamage: 0,
+    turretDamage: 0,
+    startGlut: 0,
+    heroSplash: 0,
+    specialHeal: 0,
+    auraExtra: [],
   };
 }
 
@@ -121,8 +135,8 @@ export function itemText(owned: OwnedItem): string {
   return itemById(owned.itemId).text(itemValue(owned));
 }
 
-export function modifiersFor(items: readonly OwnedItem[]): Modifiers {
-  const m = emptyModifiers();
+export function modifiersFor(items: readonly OwnedItem[], base: Modifiers = emptyModifiers()): Modifiers {
+  const m: Modifiers = { ...base, familyDamage: { ...base.familyDamage }, auraExtra: [...base.auraExtra] };
   for (const owned of items) itemById(owned.itemId).apply(m, itemValue(owned));
   return m;
 }
@@ -132,7 +146,7 @@ export type ChestKind = 'holz' | 'gold';
 export const CHEST_NAMES: Record<ChestKind, string> = { holz: 'Holzkiste', gold: 'Goldkiste' };
 
 /** Grundchance, dass ein normaler Gegner eine Kiste fallen lässt. */
-export const CHEST_CHANCE = 0.03;
+export const CHEST_CHANCE = 0.02;
 
 /** Welche Stufe in einer Kiste steckt. Je später die Welle, desto besser. */
 export function rollRarity(kind: ChestKind, wave: number, rng: Rng): Rarity {

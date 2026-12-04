@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
-import { FAMILY_COLORS, FAMILY_NAMES, allyById } from '../game/allies';
-import { Battle, type CombatEvent, type EnemyState } from '../game/combat';
+import { FAMILY_COLORS, FAMILY_NAMES, TIER_COLORS, allyById, tierOdds } from '../game/allies';
+import { Battle, TURRET, type CombatEvent, type EnemyState } from '../game/combat';
 import { heroById, type Hero } from '../game/heroes';
 import {
   BACKPACK_SIZE,
@@ -13,21 +13,24 @@ import {
   type ChestKind,
   type OwnedItem,
 } from '../game/items';
-import { FIELD, FIRE, type Point } from '../game/map';
-import { BENCH_SIZE, EXP_BUY_AMOUNT, EXP_BUY_COST, MAX_LEVEL, Run, type Unit } from '../game/run';
+import { FIELD, FIRE, FOREST_EDGE, type Point } from '../game/map';
+import { BENCH_SIZE, EXP_BUY_AMOUNT, EXP_BUY_COST, MAX_LEVEL, Run, SKIP_CHEST_GLUT, type Unit } from '../game/run';
 import { LEVEL_RANGE, auraRadius, specialCooldown, type UnitLevel } from '../game/stats';
 import { TRAITS, traitBonus, traitChipText, traitDescription } from '../game/traits';
-import { TOTAL_WAVES, isBossWave } from '../game/waves';
-import { BOSSES, ENEMIES } from '../game/enemies';
+import { TOTAL_WAVES, WAVE_SECONDS, bossFor } from '../game/waves';
+import { ENEMIES } from '../game/enemies';
+import { applyRunResult, loadMeta, metaModifiers, saveMeta, type MetaState, type RunResultSummary } from '../game/meta';
+import { browserStore } from './storage';
 import { music } from '../audio/music';
 import { FONT, button, flame, muteButton, roundRect, text, type Button, type RoundRect } from './ui';
-import { FIRE_SPRITE, allySprite, enemyScale, enemySprite, heroSprite, pixelSprite, preloadSprites } from './sprites';
+import { FIRE_SPRITE, TREE_SPRITE, allySprite, enemyScale, enemySprite, heroSprite, pixelSprite, preloadSprites } from './sprites';
 
 // Die eigentliche Spielszene.
 // Zwei Phasen wechseln sich ab:
 //  - Lager: Verbündete kaufen (sie landen auf der Bank), von der Bank frei auf die Wiese ziehen,
 //           umstellen, verkaufen, EXP kaufen, Kisten öffnen, den Helden hinstellen.
-//  - Welle: Gegner laufen zum Feuer, Verbündete greifen automatisch an,
+//  - Welle: 30 Sekunden lang kommen Gegner als Masse aus dem Wald und wollen das Feuer
+//           auspusten. Verbündete und die Funkenschleuder am Feuer greifen automatisch an,
 //           du bewegst den Helden (Aura!) und setzt seine Fähigkeit ein.
 // Grundregel für die Bedienung: Alles lässt sich abbrechen, nichts kann einen festhalten.
 
@@ -54,6 +57,7 @@ const GREEN = 0x2f9e5a;
 
 interface EnemyView {
   view: Phaser.GameObjects.Container;
+  body: Phaser.GameObjects.Arc | Phaser.GameObjects.Image;
   hpBar: Phaser.GameObjects.Rectangle;
   zzz: Phaser.GameObjects.Text;
   size: number;
@@ -61,6 +65,7 @@ interface EnemyView {
 
 interface AllyView {
   view: Phaser.GameObjects.Container;
+  body: Phaser.GameObjects.Container; // die Figur selbst (wippt, springt beim Angriff)
   buffRing: Phaser.GameObjects.Arc;
 }
 
@@ -74,9 +79,15 @@ type Drag =
 export class BattleScene extends Phaser.Scene {
   private hero!: Hero;
   private run!: Run;
+  private meta!: MetaState;
   private phase: Phase = 'camp';
 
   private heroView!: Phaser.GameObjects.Container;
+  private heroBody!: Phaser.GameObjects.Container; // Figur im heroView (wippt, kippt beim Laufen)
+  private heroSpriteImg: Phaser.GameObjects.Image | null = null;
+  private timerBar!: RoundRect;
+  private timerText!: Phaser.GameObjects.Text;
+  private timerBox!: Phaser.GameObjects.Container;
   private auraRing!: Phaser.GameObjects.Arc;
   private heroTarget = new Phaser.Math.Vector2();
   private battle: Battle | null = null;
@@ -125,7 +136,9 @@ export class BattleScene extends Phaser.Scene {
 
   init(data: { heroId?: string }): void {
     this.hero = heroById(data.heroId ?? 'ritterin');
-    this.run = new Run(this.hero.id);
+    // Rundenübergreifender Fortschritt: Heldenstufe, Talente und Werkstatt machen den Start stärker.
+    this.meta = loadMeta(browserStore());
+    this.run = new Run(this.hero.id, Math.random, { base: metaModifiers(this.meta, this.hero.id) });
     this.phase = 'camp';
     this.battle = null;
     this.enemyViews = new Map();
@@ -171,24 +184,54 @@ export class BattleScene extends Phaser.Scene {
     const { width, height } = this.scale;
     this.add.rectangle(width / 2, height / 2, width, height, 0x1d2440);
     this.add.rectangle(width / 2, (FIELD_TOP + FIELD_BOTTOM) / 2, width, FIELD_BOTTOM - FIELD_TOP, 0x2e4a3c);
+    // Etwas Licht vom Feuer auf der Wiese
+    for (let i = 0; i < 4; i++) this.add.circle(FIRE.x, FIRE.y, 380 - i * 80, 0x5a7a4a, 0.08);
+
+    // Grashalme, damit die Wiese lebendig wirkt
+    const grass = this.add.graphics();
+    grass.lineStyle(3, 0x3d6150, 1);
+    for (let i = 0; i < 90; i++) {
+      const x = Phaser.Math.Between(20, width - 20);
+      const y = Phaser.Math.Between(FOREST_EDGE, FIELD_BOTTOM - 10);
+      grass.lineBetween(x, y, x - 3, y - 8);
+      grass.lineBetween(x + 4, y, x + 6, y - 9);
+    }
 
     for (let i = 0; i < 18; i++) {
       const bug = this.add.circle(Phaser.Math.Between(20, width - 20), Phaser.Math.Between(FIELD_TOP + 20, FIELD_BOTTOM - 20), 3, 0xf6f3a0, 0.6);
       this.tweens.add({ targets: bug, x: bug.x + Phaser.Math.Between(-40, 40), y: bug.y + Phaser.Math.Between(-40, 40), alpha: 0.1, duration: Phaser.Math.Between(1500, 3000), yoyo: true, repeat: -1 });
     }
 
-    const g = this.add.graphics();
-    for (const path of this.run.layout.paths) {
-      g.lineStyle(58, 0x7a6448, 1);
-      g.beginPath();
-      g.moveTo(path[0].x, path[0].y);
-      for (const p of path.slice(1)) g.lineTo(p.x, p.y);
-      g.strokePath();
-      g.fillStyle(0x7a6448, 1);
-      for (const p of path) g.fillCircle(p.x, p.y, 29);
+    // Waldrand oben: Von hier kommen die Gegner. Dunkle Bäume und Nebel, der sich bewegt.
+    this.add.rectangle(width / 2, (FIELD_TOP + FOREST_EDGE) / 2, width, FOREST_EDGE - FIELD_TOP, 0x1a2a2a, 0.75);
+    for (let x = 10; x < width; x += 46) {
+      const y = FIELD_TOP + 52 + ((x * 37) % 24);
+      const tree = pixelSprite(this, TREE_SPRITE, x, y, 4, 20);
+      if (tree) tree.setTint(0x6a7a9a);
+      else this.add.triangle(x, y, 0, 40, 20, 0, 40, 40, 0x1e3a32);
+    }
+    for (let i = 0; i < 5; i++) {
+      const fog = this.add.ellipse(i * 170, FOREST_EDGE - 10, 260, 50, 0x9fb4d8, 0.12);
+      this.tweens.add({ targets: fog, x: fog.x + 80, alpha: 0.04, duration: 3000 + i * 500, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
+    }
+    text(this, width / 2, FOREST_EDGE - 14, 'Hier kommen sie aus dem Wald', 16, '#7f8fb8').setOrigin(0.5).setAlpha(0.8);
+
+    // Hindernisse (Steine): Gegner laufen außen herum.
+    for (const o of this.run.layout.obstacles) {
+      this.add.ellipse(o.x, o.y + o.r * 0.55, o.r * 2.1, o.r * 0.7, 0x0b0e1c, 0.3);
+      this.add.circle(o.x, o.y, o.r, 0x7d8597).setStrokeStyle(4, 0x3a3f50);
+      this.add.circle(o.x - o.r * 0.3, o.y - o.r * 0.35, o.r * 0.35, 0xa4acbd);
+      this.add.circle(o.x + o.r * 0.35, o.y + o.r * 0.2, o.r * 0.18, 0x5f6678);
     }
 
+    // Das Lagerfeuer ist jetzt ein kleiner Posten: Steinring und Funkenschleuder.
+    this.add.circle(FIRE.x, FIRE.y, TURRET.range, 0xffa040, 0.04).setStrokeStyle(2, 0xffa040, 0.15);
     this.add.circle(FIRE.x, FIRE.y, 70, 0xffa040, 0.12);
+    for (let i = 0; i < 10; i++) {
+      const a = (Math.PI * 2 * i) / 10;
+      this.add.ellipse(FIRE.x + Math.cos(a) * 52, FIRE.y + 10 + Math.sin(a) * 26, 22, 16, 0x8a8f9e).setStrokeStyle(3, 0x3a3f50);
+    }
+    this.embers();
     // Pixel-Lagerfeuer (Bild). Fehlt das Bild, wird das alte Feuer aus Kreisen gezeichnet.
     const fireImg = pixelSprite(this, FIRE_SPRITE, FIRE.x, FIRE.y, 6, 48);
     if (fireImg) {
@@ -206,18 +249,42 @@ export class BattleScene extends Phaser.Scene {
     });
   }
 
+  /** Funken steigen ständig aus dem Feuer auf. */
+  private embers(): void {
+    this.time.addEvent({
+      delay: 180,
+      loop: true,
+      callback: () => {
+        const e = this.add.circle(FIRE.x + Phaser.Math.Between(-18, 18), FIRE.y - 20, Phaser.Math.Between(2, 4), Phaser.Math.RND.pick([0xffd35a, 0xff9a3c, 0xfff2a0])).setDepth(2);
+        this.tweens.add({
+          targets: e,
+          x: e.x + Phaser.Math.Between(-30, 30),
+          y: e.y - Phaser.Math.Between(60, 130),
+          alpha: 0,
+          duration: Phaser.Math.Between(700, 1300),
+          onComplete: () => e.destroy(),
+        });
+      },
+    });
+  }
+
   private createHero(): void {
     const start = { x: FIRE.x, y: FIRE.y - 140 };
-    this.auraRing = this.add.circle(start.x, start.y, this.hero.aura.radius, this.hero.color, 0.08).setStrokeStyle(3, this.hero.color, 0.6);
+    const radius = auraRadius(this.hero, this.run.mods);
+    this.auraRing = this.add.circle(start.x, start.y, radius, this.hero.color, 0.08).setStrokeStyle(3, this.hero.color, 0.6);
     // Pixel-Figur des Helden; darunter ein Sockel in der Heldenfarbe.
     const base = this.add.ellipse(0, 26, 56, 18, this.hero.color, 0.9).setStrokeStyle(3, 0xffffff);
     const sprite = pixelSprite(this, heroSprite(this.hero.id), 0, 0, 4, 32);
+    this.heroSpriteImg = sprite;
     const parts: Phaser.GameObjects.GameObject[] = sprite
-      ? [base, sprite]
+      ? [sprite]
       : [this.add.circle(0, 0, 30, this.hero.color).setStrokeStyle(5, 0xffffff), text(this, 0, 0, this.hero.name[0], 30, '#1d2440', true).setOrigin(0.5)];
-    this.heroView = this.add.container(start.x, start.y, parts).setDepth(5);
+    this.heroBody = this.add.container(0, 0, parts);
+    this.heroView = this.add.container(start.x, start.y, [base, this.heroBody]).setDepth(5);
     this.heroTarget.set(start.x, start.y);
     this.tweens.add({ targets: this.auraRing, alpha: 0.6, duration: 900, yoyo: true, repeat: -1 });
+    // Atmen: die Figur wippt leicht auf und ab
+    this.tweens.add({ targets: this.heroBody, scaleY: 1.06, y: -2, duration: 650, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
   }
 
   private createHud(): void {
@@ -232,6 +299,11 @@ export class BattleScene extends Phaser.Scene {
 
     // Zeile 2: Level, EXP-Balken, Teamgröße
     this.hudLevel = text(this, 20, 62, '', 24, '#9dffb0', true).setDepth(10);
+    // Antippen: zeigt, wie selten die Karten im Laden auf diesem Level sind
+    this.hudLevel.setInteractive({ useHandCursor: true }).on('pointerdown', () => {
+      const [a, b, c] = tierOdds(this.run.level);
+      this.setHint(`Laden auf Level ${this.run.level}: ◆ ${a} %  ·  ◆◆ ${b} %  ·  ◆◆◆ ${c} %\nHöheres Level = seltenere, stärkere Verbündete.`);
+    });
     roundRect(this, 130, 75, 170, 22, 0x232a4a, 1, 11).setBoxOrigin(0, 0.5).setStroke(2, 0x9dffb0).setDepth(10);
     this.expFill = roundRect(this, 131, 75, 0, 18, GREEN, 1, 9).setBoxOrigin(0, 0.5).setDepth(10);
     this.expText = text(this, 215, 75, '', 16, '#ffffff', true).setOrigin(0.5).setDepth(11);
@@ -251,6 +323,12 @@ export class BattleScene extends Phaser.Scene {
       chip.makeInteractive().on('pointerdown', () => this.setHint(`${FAMILY_NAMES[trait.family]}: ${traitDescription(trait)}.\nZählt nur Verbündete auf der Wiese.`));
       this.traitViews.push({ title, effect, bg: chip });
     });
+
+    // Wellen-Uhr: zeigt, wie lange die Welle noch dauert
+    const timerBg = roundRect(this, 0, 0, 420, 30, 0x151a30, 0.85, 15).setStroke(3, 0xffcf6e);
+    this.timerBar = roundRect(this, -208, 0, 416, 24, 0xffa040, 1, 12).setBoxOrigin(0, 0.5);
+    this.timerText = text(this, 0, 0, '', 20, '#ffffff', true).setOrigin(0.5).setShadow(0, 1, '#000000', 3, false, true);
+    this.timerBox = this.add.container(360, FIELD_TOP + 22, [timerBg, this.timerBar, this.timerText]).setDepth(12).setVisible(false);
 
     this.hint = text(this, 360, FIELD_BOTTOM - 36, '', 26, '#fff6d5', true).setOrigin(0.5).setDepth(12).setWordWrapWidth(660);
     this.hint.setShadow(0, 2, '#000000', 4, false, true);
@@ -475,7 +553,7 @@ export class BattleScene extends Phaser.Scene {
   private placeHint(check: 'team-voll' | 'kein-platz'): string {
     return check === 'team-voll'
       ? `Team voll (${this.run.board.length}/${this.run.teamSize}). Steig ein Level auf oder tausche mit einer Einheit auf der Wiese.`
-      : 'Hier ist kein Platz: nicht auf den Weg, nicht ins Feuer, nicht zu dicht an andere.';
+      : 'Hier ist kein Platz: nicht an den Waldrand, nicht auf Steine, nicht ins Feuer, nicht zu dicht an andere.';
   }
 
   private startDrag(d: Drag): void {
@@ -622,8 +700,7 @@ export class BattleScene extends Phaser.Scene {
     this.wavePanel.setVisible(false);
     this.refreshAll();
     if (this.run.wave === 0) {
-      const names = this.run.pool.map((id) => allyById(id).name).join(', ');
-      this.setHint(`Tippe eine Karte = kaufen (kommt auf die Bank).\nZiehe ihn von der Bank auf die Wiese. 3 gleiche = Stufe 2!\nHeute im Lager: ${names}`);
+      this.setHint('Tippe eine Karte = kaufen (kommt auf die Bank).\nZiehe ihn von der Bank auf die Wiese. 3 gleiche = Stufe 2!\nDie Gegner kommen von oben aus dem Wald zum Feuer.');
     }
     if (this.run.chests.length > 0) this.showChest();
   }
@@ -654,8 +731,14 @@ export class BattleScene extends Phaser.Scene {
         card.add(text(this, 0, -6, ally.name, 18, '#ffffff', true).setOrigin(0.5).setWordWrapWidth(CARD_W - 8));
         const sub = merge ? '★★ verschmilzt!' : owned > 0 ? `${FAMILY_NAMES[ally.family]} · ${owned}/3` : FAMILY_NAMES[ally.family];
         card.add(text(this, 0, 20, sub, 16, merge ? '#ffcf6e' : '#c9d2f5', merge).setOrigin(0.5));
-        card.add(flame(this, -26, 58, 0.55));
-        card.add(text(this, -12, 58, `${ally.cost}`, 24, affordable ? '#ffcf6e' : '#a05a5a', true).setOrigin(0, 0.5));
+        card.add(flame(this, -46, 58, 0.55));
+        card.add(text(this, -32, 58, `${ally.cost}`, 24, affordable ? '#ffcf6e' : '#a05a5a', true).setOrigin(0, 0.5));
+        // Wie viele Kopien noch im Beutel sind (begrenzt, wie bei Auto-Battlern)
+        card.add(text(this, CARD_W / 2 - 10, 60, `Beutel ${this.run.remainingCopies(allyId)}`, 14, '#8e98c8').setOrigin(1, 0.5));
+        // Seltenheit: 1 bis 3 Edelsteine oben links
+        for (let t = 0; t < ally.tier; t++) {
+          card.add(this.add.star(-CARD_W / 2 + 18 + t * 20, -CARD_H / 2 + 18, 4, 4, 9, TIER_COLORS[ally.tier]).setStrokeStyle(2, 0xffffff));
+        }
         card.setAlpha(affordable ? 1 : 0.55);
         card.add(this.lockIcon(LOCK_DX, LOCK_DY, locked));
       }
@@ -699,14 +782,20 @@ export class BattleScene extends Phaser.Scene {
 
   /** Zeichnet alle Einheiten neu: auf der Wiese und auf der Bank. */
   private refreshUnits(): void {
-    this.allyViews.forEach((v) => v.view.destroy());
+    this.allyViews.forEach((v) => {
+      this.tweens.killTweensOf(v.body);
+      v.view.destroy();
+    });
     this.allyViews.clear();
     for (const u of this.run.board) {
       const buffRing = this.add.circle(0, 0, 38, 0xffffff, 0).setStrokeStyle(5, this.hero.color, 0.9).setVisible(false);
-      const parts: Phaser.GameObjects.GameObject[] = [buffRing, this.allyToken(u.allyId, u.level)];
+      const body = this.allyToken(u.allyId, u.level);
+      const parts: Phaser.GameObjects.GameObject[] = [buffRing, body];
       if (this.selected === u.uid) parts.unshift(this.add.circle(0, 0, 44, 0xffcf6e, 0.25).setStrokeStyle(4, 0xffcf6e));
-      const view = this.add.container(u.x, u.y, parts).setDepth(3);
-      this.allyViews.set(u.uid, { view, buffRing });
+      const view = this.add.container(u.x, u.y, parts).setDepth(3 + u.y / 10000);
+      // Lebendig: jede Figur atmet in ihrem eigenen Takt
+      this.tweens.add({ targets: body, scaleY: 1.05, scaleX: 0.98, duration: Phaser.Math.Between(550, 800), delay: Phaser.Math.Between(0, 500), yoyo: true, repeat: -1, ease: 'Sine.inOut' });
+      this.allyViews.set(u.uid, { view, body, buffRing });
     }
     this.benchViews.forEach((v) => v?.destroy());
     this.benchViews = this.run.bench.map((u: Unit | null, i) => {
@@ -728,6 +817,7 @@ export class BattleScene extends Phaser.Scene {
     const parts: Phaser.GameObjects.GameObject[] = [];
     const sprite = pixelSprite(this, allySprite(ally.id), 0, 0, 4, 32);
     if (sprite) {
+      sprite.setName('sprite');
       // Sockel in Familienfarbe (Menschen blau, Tiere orange, Gebäude grau), Stufe 3 mit Goldrand.
       const base = this.add.ellipse(0, 26, 54 + level * 4, 18, FAMILY_COLORS[ally.family]).setStrokeStyle(level === 3 ? 5 : 3, level === 3 ? 0xffcf6e : 0xffffff);
       parts.push(base, sprite);
@@ -790,8 +880,8 @@ export class BattleScene extends Phaser.Scene {
     choices.forEach((item, i) => {
       m.add(this.itemCard(item, 360, 450 + i * 170, 640, 150, () => this.pickItem(kind, choices, item)));
     });
-    m.add(button(this, 360, 980, 360, 80, 'Überspringen (+2 Glut)', 0x5b6aa8, () => {
-      this.run.glut += 2;
+    m.add(button(this, 360, 980, 360, 80, `Überspringen (+${SKIP_CHEST_GLUT} Glut)`, 0x5b6aa8, () => {
+      this.run.glut += SKIP_CHEST_GLUT;
       this.closeModal();
       this.showChest();
     }, 26).container);
@@ -838,11 +928,13 @@ export class BattleScene extends Phaser.Scene {
     this.battle = new Battle(this.run, this.hero, wave, { x: this.heroView.x, y: this.heroView.y });
     this.refreshUnits();
     this.refreshHud();
-    if (isBossWave(wave)) {
-      const boss = ENEMIES[BOSSES[Math.min(BOSSES.length - 1, wave / 5 - 1)]];
-      this.setHint(`Boss-Welle: ${boss.name} kommt!`);
+    this.timerBox.setVisible(true);
+    this.refreshTimer();
+    const boss = bossFor(wave);
+    if (boss) {
+      this.setHint(`Boss-Welle: ${ENEMIES[boss].name} kommt!\nBesiege ihn, sonst endet die Welle nicht.`);
     } else {
-      this.setHint(`Welle ${wave}!`);
+      this.setHint(`Welle ${wave}! Halte ${WAVE_SECONDS} Sekunden durch!`);
     }
     this.time.delayedCall(1800, () => this.phase === 'wave' && this.setHint(''));
   }
@@ -860,9 +952,23 @@ export class BattleScene extends Phaser.Scene {
     }
     this.syncEnemies();
     this.updateSpecialButton();
+    this.refreshTimer();
 
     if (this.run.fire <= 0) return this.gameOver(false);
     if (this.battle.done) this.finishWave();
+  }
+
+  private refreshTimer(): void {
+    if (!this.battle) return;
+    const left = this.battle.timeLeft;
+    this.timerBar.setBoxSize(416 * (left / WAVE_SECONDS), 24);
+    if (left <= 0 && this.battle.bossAlive) {
+      this.timerText.setText('Besiege den Boss!');
+      this.timerBar.setFill(0xe0763a);
+    } else {
+      this.timerText.setText(`Noch ${Math.ceil(left)} Sekunden`);
+      this.timerBar.setFill(left < 5 ? 0x9dffb0 : 0xffa040);
+    }
   }
 
   private moveHero(delta: number): void {
@@ -874,6 +980,11 @@ export class BattleScene extends Phaser.Scene {
       const f = Math.min(1, (speed * delta) / 1000 / dist);
       this.heroView.x += dx * f;
       this.heroView.y += dy * f;
+      // Beim Laufen kippt die Figur hin und her und schaut in Laufrichtung.
+      this.heroBody.setAngle(Math.sin(this.time.now / 70) * 8);
+      if (Math.abs(dx) > 4) this.heroSpriteImg?.setFlipX(dx < 0);
+    } else {
+      this.heroBody.setAngle(0);
     }
     this.auraRing.setPosition(this.heroView.x, this.heroView.y);
     const radius = auraRadius(this.hero, this.run.mods);
@@ -888,39 +999,99 @@ export class BattleScene extends Phaser.Scene {
         case 'spawn':
           this.createEnemyView(ev.enemy);
           break;
-        case 'shot': {
-          const unit = ev.uid === null ? null : this.run.board.find((u) => u.uid === ev.uid);
-          const color = unit ? FAMILY_COLORS[allyById(unit.allyId).family] : this.hero.color;
-          const dot = this.add.circle(ev.from.x, ev.from.y, 7, color).setStrokeStyle(2, 0xffffff).setDepth(6);
-          this.tweens.add({ targets: dot, x: ev.to.x, y: ev.to.y, duration: 110, onComplete: () => dot.destroy() });
-          const ally = ev.uid === null ? null : this.allyViews.get(ev.uid);
-          if (ally) this.tweens.add({ targets: ally.view, scale: 1.12, duration: 70, yoyo: true });
+        case 'shot':
+          this.showShot(ev.from, ev.to, ev.uid, ev.source);
           break;
-        }
+        case 'hit':
+          this.flashEnemy(ev.enemy.id);
+          break;
         case 'splash':
         case 'special': {
           const ring = this.add.circle(ev.at.x, ev.at.y, 12, ev.kind === 'special' ? this.hero.color : 0xffb347, 0.25).setStrokeStyle(5, 0xffffff).setDepth(7);
           this.tweens.add({ targets: ring, radius: ev.radius, alpha: 0, duration: ev.kind === 'special' ? 400 : 250, onComplete: () => ring.destroy() });
+          if (ev.kind === 'special') {
+            this.tweens.add({ targets: this.heroBody, scale: 1.35, duration: 120, yoyo: true, ease: 'Sine.out' });
+            if (ev.healed > 0) {
+              this.floatText(FIRE.x, FIRE.y - 80, `Feuer +${ev.healed}`, '#9dffb0');
+              this.refreshHud();
+            }
+          }
           break;
         }
         case 'popped':
-          this.floatText(ev.enemy.x, ev.enemy.y - 20, ev.enemy.type.boss ? `${ev.enemy.type.name} schläft ein! +${ev.enemy.type.reward}` : `+${ev.enemy.type.reward}`, '#ffcf6e');
+          if (ev.enemy.type.boss) this.floatText(ev.enemy.x, ev.enemy.y - 20, `${ev.enemy.type.name} schläft ein! +${ev.glut}`, '#ffcf6e');
+          else if (ev.glut > 0) this.floatText(ev.enemy.x, ev.enemy.y - 20, `+${ev.glut}`, '#ffcf6e');
           this.sparks(ev.enemy.x, ev.enemy.y, ev.enemy.type.boss ? 16 : 6);
           this.removeEnemyView(ev.enemy.id);
           this.refreshHud();
           break;
+        case 'asleep':
+          this.sleepAway(ev.enemy);
+          break;
         case 'chest':
           this.chestDrop(ev.at, ev.chest);
           break;
-        case 'leaked':
-          this.removeEnemyView(ev.enemy.id);
-          this.cameras.main.shake(150, 0.006);
-          this.fireFlames.forEach((f) => this.tweens.add({ targets: f, alpha: 0.3, duration: 120, yoyo: true }));
-          if (ev.revived) this.floatText(FIRE.x, FIRE.y - 80, 'Die Ewige Flamme rettet das Feuer!', '#ffcf6e');
+        case 'bite': {
+          // Der Gegner pustet ins Feuer: kleiner Schubser zum Feuer hin, Flammen flackern.
+          const v = this.enemyViews.get(ev.enemy.id);
+          if (v) {
+            const dx = Math.sign(FIRE.x - ev.enemy.x) * 8;
+            const dy = Math.sign(FIRE.y - ev.enemy.y) * 8;
+            this.tweens.add({ targets: v.body, x: v.body.x + dx, y: v.body.y + dy, duration: 90, yoyo: true });
+          }
+          const puff = this.add.circle(ev.enemy.x + (FIRE.x - ev.enemy.x) * 0.5, ev.enemy.y + (FIRE.y - ev.enemy.y) * 0.5, 8, 0xdfe8ff, 0.7).setDepth(6);
+          this.tweens.add({ targets: puff, radius: 22, alpha: 0, duration: 350, onComplete: () => puff.destroy() });
+          this.cameras.main.shake(80, 0.003);
+          this.fireFlames.forEach((f) => this.tweens.add({ targets: f, alpha: 0.4, duration: 100, yoyo: true }));
+          if (ev.revived) this.floatText(FIRE.x, FIRE.y - 80, 'Das Feuer flammt wieder auf!', '#ffcf6e');
           this.refreshHud();
           break;
+        }
       }
     }
+  }
+
+  /** Geschoss fliegt; Verbündete und Held springen beim Angriff kurz nach vorn. */
+  private showShot(from: Point, to: Point, uid: number | null, source: 'ally' | 'hero' | 'fire'): void {
+    const unit = uid === null ? null : this.run.board.find((u) => u.uid === uid);
+    const color = unit ? FAMILY_COLORS[allyById(unit.allyId).family] : source === 'fire' ? 0xffa040 : this.hero.color;
+    const dot = this.add.circle(from.x, from.y, source === 'fire' ? 6 : 7, color).setStrokeStyle(2, 0xffffff).setDepth(6);
+    this.tweens.add({ targets: dot, x: to.x, y: to.y, duration: source === 'fire' ? 160 : 110, onComplete: () => dot.destroy() });
+    const len = Math.hypot(to.x - from.x, to.y - from.y) || 1;
+    const nx = ((to.x - from.x) / len) * 10;
+    const ny = ((to.y - from.y) / len) * 10;
+    if (source === 'ally' && uid !== null) {
+      const ally = this.allyViews.get(uid);
+      if (!ally) return;
+      (ally.body.getByName('sprite') as Phaser.GameObjects.Image | null)?.setFlipX(to.x < from.x);
+      this.tweens.add({ targets: ally.body, x: nx, y: ny, duration: 70, yoyo: true, ease: 'Sine.out' });
+    } else if (source === 'hero') {
+      this.heroSpriteImg?.setFlipX(to.x < from.x);
+      this.tweens.add({ targets: this.heroBody, x: nx, duration: 70, yoyo: true, ease: 'Sine.out' });
+    } else if (source === 'fire') {
+      this.fireFlames.forEach((f) => this.tweens.add({ targets: f, alpha: 0.75, duration: 60, yoyo: true }));
+    }
+  }
+
+  /** Getroffene Gegner blitzen kurz weiß auf. */
+  private flashEnemy(id: number): void {
+    const v = this.enemyViews.get(id);
+    if (!v || !(v.body instanceof Phaser.GameObjects.Image)) return;
+    const img = v.body;
+    img.setTint(0xffffff).setTintMode(Phaser.TintModes.FILL);
+    this.time.delayedCall(60, () => {
+      if (img.active) img.clearTint().setTintMode(Phaser.TintModes.MULTIPLY);
+    });
+  }
+
+  /** Am Ende der Welle schlafen übrige Gegner ein und verschwinden im Nebel. */
+  private sleepAway(e: EnemyState): void {
+    const v = this.enemyViews.get(e.id);
+    if (!v) return;
+    this.enemyViews.delete(e.id);
+    v.zzz.setVisible(true);
+    this.tweens.killTweensOf(v.body);
+    this.tweens.add({ targets: v.view, alpha: 0, y: v.view.y - 20, duration: 900, delay: Phaser.Math.Between(0, 300), onComplete: () => v.view.destroy() });
   }
 
   private chestDrop(at: Point, kind: ChestKind): void {
@@ -958,8 +1129,14 @@ export class BattleScene extends Phaser.Scene {
     if (e.type.boss) parts.push(text(this, 0, -top - 34, e.type.name, 20, '#ffcf6e', true).setOrigin(0.5));
     if (e.type.armor > 0) parts.push(this.add.circle(0, 0, top + 4, 0xffffff, 0).setStrokeStyle(3, 0xc0c8d8, 0.8));
     const view = this.add.container(e.x, e.y, parts).setDepth(e.type.boss ? 5 : 4);
-    this.tweens.add({ targets: body, scaleY: body.scaleY * 0.9, scaleX: body.scaleX * 1.06, duration: 300, yoyo: true, repeat: -1 });
-    this.enemyViews.set(e.id, { view, hpBar, zzz, size });
+    // Watscheln: hin und her kippen und leicht hüpfen, jeder in seinem eigenen Takt
+    const speed = Math.max(160, 9000 / e.type.speed);
+    this.tweens.add({ targets: body, angle: { from: -7, to: 7 }, duration: speed, yoyo: true, repeat: -1, ease: 'Sine.inOut', delay: Phaser.Math.Between(0, 200) });
+    this.tweens.add({ targets: body, scaleY: body.scaleY * 0.92, scaleX: body.scaleX * 1.05, duration: speed / 2, yoyo: true, repeat: -1 });
+    // Aus dem Nebel auftauchen
+    view.setAlpha(0);
+    this.tweens.add({ targets: view, alpha: 1, duration: 350 });
+    this.enemyViews.set(e.id, { view, body, hpBar, zzz, size });
   }
 
   private syncEnemies(): void {
@@ -969,14 +1146,18 @@ export class BattleScene extends Phaser.Scene {
       const v = this.enemyViews.get(e.id);
       if (!v) continue;
       v.view.setPosition(e.x, e.y);
+      v.view.setDepth((e.type.boss ? 5 : 4) + e.y / 10000);
+      if (v.body instanceof Phaser.GameObjects.Image) v.body.setFlipX(e.facing < 0);
       v.hpBar.setSize(Math.max(0, (e.hp / e.maxHp) * v.size * 2), 6);
       v.zzz.setVisible(t < e.sleepUntil);
-      v.view.setAlpha(t < e.slowUntil ? 0.7 : 1);
+      if (v.view.alpha >= 0.69) v.view.setAlpha(t < e.slowUntil ? 0.7 : 1);
     }
   }
 
   private removeEnemyView(id: number): void {
-    this.enemyViews.get(id)?.view.destroy();
+    const v = this.enemyViews.get(id);
+    if (v) this.tweens.killTweensOf([v.body, v.view]);
+    v?.view.destroy();
     this.enemyViews.delete(id);
   }
 
@@ -1009,9 +1190,11 @@ export class BattleScene extends Phaser.Scene {
 
   private finishWave(): void {
     this.battle = null;
-    const { reward, healed, income, levelUps } = this.run.endWave();
+    this.timerBox.setVisible(false);
+    const { reward, healed, income, interest, levelUps } = this.run.endWave();
     if (this.run.won) return this.gameOver(true);
     let msg = `Welle geschafft! +${reward + income} Glut`;
+    if (interest > 0) msg += ` · Zinsen +${interest}`;
     if (healed > 0) msg += ` · Feuer +${healed}`;
     this.enterCamp();
     this.setHint(msg);
@@ -1024,14 +1207,45 @@ export class BattleScene extends Phaser.Scene {
     this.enemyViews.forEach((v) => v.view.destroy());
     this.enemyViews.clear();
     this.battle = null;
+    this.timerBox.setVisible(false);
     this.campPanel.setVisible(false);
     this.wavePanel.setVisible(false);
     this.setHint('');
+    // Fortschritt eintragen und speichern (Mondsteine, Helden-EXP)
+    const result = applyRunResult(this.meta, this.hero.id, this.run.wave, won);
+    const saved = saveMeta(browserStore(), this.meta);
     const { width, height } = this.scale;
-    this.add.rectangle(width / 2, height / 2, width, height, 0x0b0e1c, 0.78).setDepth(50).setInteractive();
-    text(this, width / 2, height / 2 - 140, won ? 'Die Nacht ist vorbei!' : 'Das Feuer ist aus …', 50, won ? '#ffcf6e' : '#c9d2f5', true).setOrigin(0.5).setDepth(51);
-    text(this, width / 2, height / 2 - 60, won ? `Dein Lager hat alle ${TOTAL_WAVES} Wellen überstanden.` : `Du hast ${this.run.wave} von ${TOTAL_WAVES} Wellen geschafft.`, 28, '#ffffff').setOrigin(0.5).setDepth(51);
-    button(this, width / 2, height / 2 + 60, 320, 90, 'Nochmal', 0xe0763a, () => this.scene.start('Menu'), 34).container.setDepth(51);
+    this.add.rectangle(width / 2, height / 2, width, height, 0x0b0e1c, 0.82).setDepth(50).setInteractive();
+    text(this, width / 2, 300, won ? 'Die Nacht ist vorbei!' : 'Das Feuer ist aus …', 50, won ? '#ffcf6e' : '#c9d2f5', true).setOrigin(0.5).setDepth(51);
+    text(this, width / 2, 370, won ? `Dein Lager hat alle ${TOTAL_WAVES} Wellen überstanden.` : `Du hast ${this.run.wave} von ${TOTAL_WAVES} Wellen geschafft.`, 28, '#ffffff').setOrigin(0.5).setDepth(51);
+    this.showRewards(result, saved);
+    button(this, width / 2, 1020, 320, 90, 'Weiter', 0xe0763a, () => this.scene.start('Menu'), 34).container.setDepth(51);
+  }
+
+  /** Belohnungen nach der Runde: Mondsteine, Helden-EXP, neue Heldenstufe und Talente. */
+  private showRewards(result: RunResultSummary, saved: boolean): void {
+    const panel = this.add.container(360, 0).setDepth(51);
+    panel.add(roundRect(this, 0, 610, 620, 380, 0x2c3560, 1, 26).setStroke(4, 0xffcf6e));
+    panel.add(text(this, 0, 450, 'Belohnung', 30, '#ffcf6e', true).setOrigin(0.5));
+    const stone = this.add.star(-150, 510, 6, 9, 20, 0x9fd4ff).setStrokeStyle(3, 0xffffff);
+    panel.add([stone, text(this, -120, 510, `+${result.mondsteine} Mondsteine`, 28, '#bfe3ff', true).setOrigin(0, 0.5)]);
+    panel.add(text(this, 0, 565, `${this.hero.name}: +${result.heroExp} Helden-EXP`, 26, '#ffffff').setOrigin(0.5));
+    let y = 620;
+    if (result.levelAfter > result.levelBefore) {
+      const up = text(this, 0, y, `Heldenstufe ${result.levelAfter} erreicht!`, 32, '#9dffb0', true).setOrigin(0.5);
+      panel.add(up);
+      this.tweens.add({ targets: up, scale: { from: 0.5, to: 1 }, duration: 500, ease: 'Back.out' });
+      y += 50;
+      for (const perk of result.newPerks) {
+        panel.add(text(this, 0, y, `Neues Talent: ${perk.name}\n${perk.text}`, 22, '#ffe7a8').setOrigin(0.5).setWordWrapWidth(580));
+        y += 64;
+      }
+    } else {
+      panel.add(text(this, 0, y, `Heldenstufe ${result.levelAfter}`, 26, '#c9d2f5').setOrigin(0.5));
+      y += 50;
+    }
+    if (!saved) panel.add(text(this, 0, 770, 'Hinweis: Dieser Browser kann den Fortschritt nicht speichern.', 18, '#ff9a8a').setOrigin(0.5));
+    this.tweens.add({ targets: stone, angle: 360, duration: 2400, repeat: -1 });
   }
 
   // ---------- Anzeige ----------
