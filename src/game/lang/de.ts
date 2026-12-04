@@ -63,7 +63,7 @@ export const de: Record<keyof typeof en, string> = {
   'shop.owned': '{family} · {n}/3',
 
   // ---------- Hinweise im Lager ----------
-  'hint.start': 'Tippe eine Karte = kaufen (kommt auf die Bank).\nZiehe ihn von der Bank auf die Wiese. 3 gleiche = Stufe 2!\nDie Gegner kommen von oben aus dem Wald zum Feuer.',
+  'hint.start': 'Verbündete kaufen, auf die Wiese stellen, dann „Los!“ drücken.',
   'hint.locked': 'Gesperrt: Diese Karte bleibt beim Neu-Würfeln und nach der Welle liegen.',
   'hint.unlocked': 'Entsperrt.',
   'hint.teamFull': 'Team voll ({n}/{max}). Steig ein Level auf oder tausche mit einer Einheit auf der Wiese.',
@@ -90,6 +90,13 @@ export const de: Record<keyof typeof en, string> = {
   'hint.interest': ' · Zinsen +{n}',
   'hint.healed': ' · Feuer +{n}',
 
+  'hud.familiesEmpty': 'Familien: 2 aus derselben Familie auf der Wiese = Bonus',
+  'shop.poolLow': 'Nur noch {n}',
+  'hint.autoFill': 'Von der Bank ins Team gerückt: {names}',
+  'coach.buy': 'Tippe eine Karte an, um einen Verbündeten zu kaufen.',
+  'coach.place': 'Ziehe deinen Verbündeten von der Bank auf die Wiese.',
+  'coach.go': 'Fertig! Drücke „Los!“, um die Welle zu starten.',
+  'coach.moveHero': 'Tippe auf die Wiese, damit {hero} dorthin läuft.\nVerbündete im Heldenkreis werden stärker!',
   // ---------- Kampf ----------
   'fight.fireHeal': 'Feuer +{n}',
   'fight.bossAsleep': '{name} schläft ein! +{n}',

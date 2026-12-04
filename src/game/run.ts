@@ -11,7 +11,7 @@ import {
   type Modifiers,
   type OwnedItem,
 } from './items';
-import { canPlace, generateLayout, type Layout, type Point } from './map';
+import { FIRE, PLACE_MIN_GAP, canPlace, generateLayout, type Layout, type Point } from './map';
 import type { Rng } from './rng';
 import type { UnitLevel } from './stats';
 import { countFamilies, type FamilyCounts } from './traits';
@@ -343,6 +343,46 @@ export class Run {
     this.bench[benchIndex] = null;
     this.board.push({ ...unit, x: p.x, y: p.y });
     return 'ok';
+  }
+
+  /**
+   * Freier Platz vor dem Feuer für eine Einheit: Wir suchen in Bögen um das Feuer herum,
+   * zuerst nah und mittig, dann weiter außen. So stehen automatisch gestellte Verbündete
+   * gut geschützt zwischen Wald und Feuer. `avoid` sind weitere besetzte Stellen (z. B. der Held).
+   * `null`, wenn nirgends Platz ist.
+   */
+  freeSpotNearFire(uid: number, avoid: readonly Point[] = []): Point | null {
+    for (let r = 150; r <= 600; r += 50) {
+      // Winkel von „gerade nach oben“ abwechselnd nach links und rechts
+      for (let step = 0; step <= 8; step++) {
+        for (const side of step === 0 ? [0] : [-1, 1]) {
+          const a = -Math.PI / 2 + side * step * (Math.PI / 16);
+          const p = { x: Math.round(FIRE.x + Math.cos(a) * r), y: Math.round(FIRE.y + Math.sin(a) * r) };
+          const free = avoid.every((o) => Math.hypot(o.x - p.x, o.y - p.y) >= PLACE_MIN_GAP);
+          if (free && this.canPlaceAt(uid, p)) return p;
+        }
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Wie bei Auto-Battlern: Sind beim Start der Welle noch Plätze im Team frei,
+   * stellen sich wartende Verbündete von der Bank selbst auf die Wiese (stärkste zuerst).
+   * Gibt die Einheiten zurück, die nachgerückt sind.
+   */
+  autoFillTeam(avoid: readonly Point[] = []): Unit[] {
+    const moved: Unit[] = [];
+    const waiting = this.bench
+      .filter((u): u is Unit => u !== null)
+      .sort((a, b) => b.level - a.level || allyById(b.allyId).tier - allyById(a.allyId).tier);
+    for (const unit of waiting) {
+      if (this.board.length >= this.teamSize) break;
+      const spot = this.freeSpotNearFire(unit.uid, avoid);
+      if (!spot || this.place(unit.uid, spot) !== 'ok') continue;
+      moved.push(unit);
+    }
+    return moved;
   }
 
   /** Einheit auf einen Bankplatz legen (von der Wiese oder einem anderen Bankplatz). Tauscht, wenn besetzt. */

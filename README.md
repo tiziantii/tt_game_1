@@ -54,6 +54,12 @@ zu einer stärkeren Stufe. Einfach für Kinder, mit Tiefe für Jugendliche und E
   kippt beim Laufen, Gegner watscheln, blitzen bei Treffern und schlafen am Ende ein, Funken steigen aus dem Feuer.
 
 **So spielst du:**
+- **Erste Schritte:** In den ersten zwei Runden zeigt ein hüpfender gelber Pfeil immer genau den
+  nächsten Schritt (Karte kaufen → auf die Wiese ziehen → „Los!“), statt einer langen Textwand.
+- **Team füllt sich selbst auf:** Sind beim Start der Welle noch Plätze im Team frei, stellen sich
+  wartende Verbündete von der Bank selbst vor das Feuer (wie bei Auto-Battlern). So kämpft niemand aus Versehen allein.
+- **Aufgeräumte Anzeige:** Familien-Felder erscheinen erst, wenn eine Familie auf der Wiese steht, der Rucksack
+  erst mit dem ersten Gegenstand, und die Karte zeigt die Beutel-Zahl nur, wenn es knapp wird („Nur noch 2“).
 - Karte im Laden **antippen = kaufen**. Der Verbündete landet auf der **Bank**.
   Man kann die Karte auch direkt auf die Wiese ziehen.
 - Von der Bank **frei auf die Wiese ziehen**, überall wo Platz ist (nicht an den Waldrand, nicht auf Steine, nicht ins Feuer).

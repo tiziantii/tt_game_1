@@ -62,7 +62,7 @@ export const en = {
   'shop.owned': '{family} · {n}/3',
 
   // ---------- Hints in the camp ----------
-  'hint.start': 'Tap a card = buy it (goes to the bench).\nDrag it from the bench onto the meadow. 3 of a kind = level 2!\nEnemies come from the forest at the top towards the fire.',
+  'hint.start': 'Buy allies, put them on the meadow, then tap Go!',
   'hint.locked': 'Locked: this card stays when you reroll and after the wave.',
   'hint.unlocked': 'Unlocked.',
   'hint.teamFull': 'Team full ({n}/{max}). Level up or swap with a unit on the meadow.',
@@ -89,6 +89,13 @@ export const en = {
   'hint.interest': ' · Interest +{n}',
   'hint.healed': ' · Fire +{n}',
 
+  'hud.familiesEmpty': 'Families: 2 of the same family on the meadow = bonus',
+  'shop.poolLow': 'Only {n} left',
+  'hint.autoFill': 'From the bench into the team: {names}',
+  'coach.buy': 'Tap a card to buy an ally.',
+  'coach.place': 'Drag your ally from the bench onto the meadow.',
+  'coach.go': 'Ready! Tap Go! to start the wave.',
+  'coach.moveHero': 'Tap the meadow to move {hero}.\nAllies inside the hero circle get stronger!',
   // ---------- Fight ----------
   'fight.fireHeal': 'Fire +{n}',
   'fight.bossAsleep': '{name} falls asleep! +{n}',
