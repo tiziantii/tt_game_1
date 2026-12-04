@@ -1,7 +1,7 @@
 import type { AllyType } from './allies';
 import type { Hero } from './heroes';
 import { emptyModifiers, type Modifiers } from './items';
-import { TRAITS, traitBonus, type FamilyCounts } from './traits';
+import { TRAITS, roleBonus, traitBonus, type TraitCounts } from './traits';
 import { weaponAttack, type OwnedWeapon } from './weapons';
 
 // Rechnet aus, wie stark ein Verbündeter gerade ist:
@@ -18,17 +18,25 @@ export interface AllyStats {
   cooldownMs: number;
 }
 
+/** Was im Kampf gerade zusätzlich wirkt: Trommler in der Nähe, Anfeuern durch den Helden. */
+export interface BattleBuffs {
+  speed?: number;
+}
+
 export function allyStats(
   ally: AllyType,
   level: UnitLevel,
-  counts: FamilyCounts,
+  counts: TraitCounts,
   hero: Hero,
   inAura: boolean,
   mods: Modifiers = emptyModifiers(),
+  buffs: BattleBuffs = {},
 ): AllyStats {
   let damageMul = LEVEL_DAMAGE[level - 1] * (1 + mods.damage + mods.familyDamage[ally.family]);
   let rangeMul = LEVEL_RANGE[level - 1] * (1 + mods.range);
-  let speedBonus = mods.speed;
+  let speedBonus = mods.speed + (buffs.speed ?? 0);
+  // Kämpfer-Bonus: mehr Schaden für alle Kämpfer
+  if (ally.role === 'kaempfer') damageMul *= 1 + roleBonus('kaempfer', counts);
 
   for (const trait of TRAITS) {
     const bonus = traitBonus(trait, counts);

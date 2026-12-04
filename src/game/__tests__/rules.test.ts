@@ -6,7 +6,7 @@ import { seededRng } from '../rng';
 import { BENCH_SIZE, EXP_PER_WAVE, EXP_TO_NEXT, PROTECTED_WAVES, REROLL_COST, Run, START_FIRE, START_GLUT } from '../run';
 import { allyStats } from '../stats';
 import { TRAITS, countFamilies, nextTier, traitBonus, traitEffectText } from '../traits';
-import { TOTAL_WAVES, WAVE_SECONDS, enemyCount, interest, waveSpawns } from '../waves';
+import { SPAWN_SECONDS, TOTAL_WAVES, enemyCount, interest, waveSpawns } from '../waves';
 import { ENEMIES } from '../enemies';
 import { BACKPACK_SIZE, chestChoices, type OwnedItem } from '../items';
 
@@ -254,7 +254,8 @@ describe('Laden, Bank und Aufstellung', () => {
     const glutBefore = run.glut;
     const result = run.endWave();
     expect(result.income).toBe(1);
-    expect(run.fire).toBe(12);
+    // Heilerin +2, dazu Helfer-Bonus (2 Helfer auf der Wiese) +2
+    expect(run.fire).toBe(14);
     expect(run.glut).toBe(glutBefore + result.reward + result.interest + 1);
   });
 
@@ -297,8 +298,9 @@ describe('Karte und Wellen', () => {
 
   it('mit nur den Start-Verbündeten sind genau diese im Laden', () => {
     expect(drawPool(seededRng(1), STARTER_ALLIES).sort()).toEqual([...STARTER_ALLIES].sort());
-    for (const f of ['menschen', 'tiere', 'gebaeude']) expect(STARTER_ALLIES.filter((id) => allyById(id).family === f).length).toBe(2);
+    for (const f of ['menschen', 'tiere', 'gebaeude']) expect(STARTER_ALLIES.filter((id) => allyById(id).family === f).length).toBeGreaterThanOrEqual(2);
     expect(new Set(STARTER_ALLIES.map((id) => allyById(id).tier)).size).toBe(3);
+    expect(new Set(STARTER_ALLIES.map((id) => allyById(id).role)).size).toBe(4);
   });
 
   it('20 Wellen, jede bringt mehr Gegner; Bosse in Welle 5, 10, 15 und 20', () => {
@@ -312,7 +314,7 @@ describe('Karte und Wellen', () => {
   it('alle Gegner kommen innerhalb der Wellenzeit, verteilt über die ganze Breite', () => {
     const spawns = waveSpawns(12, ['kobold', 'flitzer', 'kaefer'], seededRng(3));
     expect(spawns.filter((s) => !ENEMIES[s.enemy].boss)).toHaveLength(enemyCount(12));
-    for (const s of spawns) expect(s.delayMs).toBeLessThan(WAVE_SECONDS * 1000);
+    for (const s of spawns) expect(s.delayMs).toBeLessThan((SPAWN_SECONDS + 3) * 1000);
     const xs = spawns.map((s) => s.x);
     expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(250);
   });

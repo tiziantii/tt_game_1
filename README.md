@@ -13,12 +13,24 @@ zu einer stärkeren Stufe. Einfach für Kinder, mit Tiefe für Jugendliche und E
 
 - **2 Helden:** Ritterin Mara (Aura: +50 % Schaden, Fähigkeit: Schildstoß) und
   Barde Linus (Aura: schnellere Angriffe, Fähigkeit: Schlaflied)
-- **Gegner kommen als Masse von vorne:** Jede Welle dauert **30 Sekunden**. Die Nachtwesen kommen
-  in Gruppen oben aus dem Wald und laufen direkt zum Lagerfeuer. Dort pusten sie jede Sekunde,
-  bis sie platzen. Ist die Zeit um, schlafen alle übrigen ein. Nur ein Boss muss wirklich besiegt werden.
-  Gegner laufen um Steine und Verbündete herum: Mit der Aufstellung lenkt man die Masse.
+- **Gegner kommen als Masse von vorne:** Die Nachtwesen kommen in großen Gruppen oben aus dem Wald
+  (ab Welle 3 oft zwei Gruppen gleichzeitig von links und rechts) und laufen direkt zum Lagerfeuer.
+  Dort pusten sie jede Sekunde, bis sie platzen. **Die Welle endet, sobald der letzte Gegner geplatzt ist.**
+  Oben steht, wie viele noch übrig sind. Gegner laufen um Steine und Verbündete herum: Mit der Aufstellung lenkt man die Masse.
+- **Familie und Rolle:** Jeder Verbündete hat zwei Eigenschaften: eine Familie (Menschen, Tiere, Gebäude)
+  und eine Rolle (Schützen, Kämpfer, Zauber, Helfer). Beide geben ab 2 auf der Wiese einen Bonus, also
+  lohnen sich Einheiten, die in beides passen. Das kleine Abzeichen (S, K, Z, H) zeigt die Rolle.
+  - Schützen: Chance auf einen 2. Schuss. Treffen auch Flieger.
+  - Kämpfer: mehr Schaden, durchbrechen Panzer, erreichen aber **keine Flieger**.
+  - Zauber: Verlangsamen, Flächen, Ketten und Erschrecken wirken stärker.
+  - Helfer: das Feuer heilt nach jeder Welle.
+- **Gegner mit Schwächen:** Nebelgeist und Sturmeule fliegen (Schützen nötig), der Panzerkäfer hat
+  einen Panzer (Kämpfer nötig), Flitzer kommen schnell in Massen (Zauber helfen). Eine Sorte allein reicht nicht.
+- **Held und Verbündete spielen zusammen:** Jeder Held führt eine Rolle an (Waldläuferin: Schützen,
+  Ritterin: Kämpfer, Barde: Zauber). Er zählt für diesen Bonus als 1 Verbündeter mit, und seine
+  Spezialfähigkeit feuert diese Verbündeten in seiner Nähe an: 4 Sekunden doppelt so schnell.
 - **Lagerfeuer mit Funkenschleuder:** Das Feuer schießt selbst auf Gegner in seiner Nähe.
-- **Jede Runde ist anders:** Neue Steine auf der Wiese, eine zufällige Auswahl aus den freigeschalteten Verbündeten (höchstens 8) und 3 Gegnerarten
+- **Jede Runde ist anders:** Neue Steine auf der Wiese, eine zufällige Auswahl aus den freigeschalteten Verbündeten (höchstens 10, jede Rolle dabei) und 3 Gegnerarten
 - **Einheiten-Beutel (wie bei Auto-Battlern):** Von jedem Verbündeten gibt es nur eine feste Anzahl
   Kopien (◆ 12, ◆◆ 10, ◆◆◆ 9). Die Karte zeigt, wie viele noch im Beutel sind. Verkaufen legt sie zurück.
   Die Edelsteine oben links zeigen die Seltenheit. Höheres Level = seltenere, stärkere Karten
@@ -52,8 +64,10 @@ zu einer stärkeren Stufe. Einfach für Kinder, mit Tiefe für Jugendliche und E
   - **Heldenstufe** (bis 10): Jede Runde gibt dem gespielten Helden Helden-EXP. Jede Stufe macht
     ihn stärker, und auf Stufe 2, 4, 6, 8 und 10 lernt er ein neues **Talent**
     (z. B. Mara: Wirbelschlag, Linus: Wiegenlied). „Talente“ im Startmenü zeigt alle.
-  - **Verbündete freischalten:** Man startet mit 6 einfachen Verbündeten. Im Startmenü unter
-    „Verbündete“ schaltet man mit Mondsteinen weitere frei (Frosch, Speer, Brunnen, Heilerin, Bär, Katapult).
+  - **Verbündete freischalten:** Man startet mit 8 einfachen Verbündeten (Bogenschützin, Fackelträgerin,
+    Trommler, Eule, Stachel-Igel, Wolf, Schlaflaterne, Wachturm). Im Startmenü unter „Verbündete“ schaltet man
+    mit Mondsteinen 9 weitere frei, z. B. Fuchs (markiert Gegner), Glockenturm (Gegner bleiben kurz stehen)
+    und Sternenzauberin (Funke springt von Gegner zu Gegner).
   - **Waffenkammer** (3 Plätze): Am Ende einer Runde kann man die gefundene Heldenwaffe in die
     Waffenkammer legen. Zu Beginn der nächsten Runde nimmt man eine davon mit.
   - **Skins** für die Helden: Platz ist vorbereitet, Inhalte folgen später.
@@ -82,9 +96,10 @@ zu einer stärkeren Stufe. Einfach für Kinder, mit Tiefe für Jugendliche und E
   Statt Ziehen geht auch: Einheit antippen, dann auf die Wiese oder einen Bankplatz tippen.
 - Einheiten auf die Bank zurücklegen (tauscht, wenn besetzt) oder **auf den Laden ziehen zum Verkaufen**.
 - Den Helden kannst du im Lager ziehen oder ins Leere tippen, damit er dorthin läuft.
-- „Los!“ startet die Welle. Oben läuft die Uhr. In der Welle mit dem Finger den Helden bewegen und die Fähigkeit nutzen.
-- Oben: Welle, Feuer, Glut, Level mit EXP-Balken, Team-Größe, Rucksack und die Familien-Boni
-  (antippen zeigt eine Erklärung).
+- „Los!“ startet die Welle. In der Welle **irgendwo auf der Wiese wischen**: Der Held bewegt sich sofort
+  um dieselbe Strecke (wie ein unsichtbarer Joystick), der Finger verdeckt ihn nicht. Kurz tippen = Held läuft dorthin.
+- Oben: Welle, Feuer, Glut, Level mit EXP-Balken, Team-Größe, Rucksack und bis zu 4 Familien- und
+  Rollen-Boni (antippen zeigt eine Erklärung).
 
 ## Ordner-Übersicht
 
