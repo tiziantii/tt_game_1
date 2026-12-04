@@ -58,6 +58,14 @@ export const ALLIES: readonly AllyType[] = [
 ];
 
 export const POOL_SIZE = 8;
+
+/**
+ * Mit diesen 6 einfachen Verbündeten startet jeder (2 pro Familie, alle Seltenheiten dabei).
+ * Die übrigen schaltet man mit Mondsteinen frei (Preis siehe ALLY_UNLOCK_PRICE, meta.ts).
+ */
+export const STARTER_ALLIES: readonly string[] = ['bogen', 'fackel', 'eule', 'wolf', 'laterne', 'turm'];
+/** Mondstein-Preis zum Freischalten der übrigen Verbündeten. */
+export const ALLY_UNLOCK_PRICE: Record<string, number> = { frosch: 6, speer: 8, brunnen: 8, heilerin: 10, baer: 14, katapult: 14 };
 export const POOL_MIN_PER_FAMILY = 2;
 
 // ---------- Gemeinsamer Einheiten-Beutel (wie bei Auto-Battlern) ----------
@@ -94,20 +102,23 @@ export function tierOdds(level: number): readonly [number, number, number] {
  * Jede Familie ist mindestens zweimal dabei (damit Familien-Boni immer möglich sind)
  * und jede Seltenheit mindestens einmal.
  */
-export function drawPool(rng: Rng): string[] {
+export function drawPool(rng: Rng, available: readonly string[] = ALLIES.map((a) => a.id)): string[] {
+  // Mit wenigen freigeschalteten Verbündeten sind einfach alle dabei.
+  if (available.length <= POOL_SIZE) return [...available];
+  const allies = ALLIES.filter((a) => available.includes(a.id));
   const families: Family[] = ['menschen', 'tiere', 'gebaeude'];
   for (let attempt = 0; attempt < 50; attempt++) {
     const pool: string[] = [];
     for (const f of families) {
-      pool.push(...shuffle(ALLIES.filter((a) => a.family === f), rng).slice(0, POOL_MIN_PER_FAMILY).map((a) => a.id));
+      pool.push(...shuffle(allies.filter((a) => a.family === f), rng).slice(0, POOL_MIN_PER_FAMILY).map((a) => a.id));
     }
-    const rest = shuffle(ALLIES.filter((a) => !pool.includes(a.id)), rng);
+    const rest = shuffle(allies.filter((a) => !pool.includes(a.id)), rng);
     pool.push(...rest.slice(0, POOL_SIZE - pool.length).map((a) => a.id));
     const tiers = new Set(pool.map((id) => allyById(id).tier));
     if (tiers.size === 3) return pool;
   }
   // Sicherheitsnetz (praktisch nie nötig)
-  return ['bogen', 'fackel', 'eule', 'wolf', 'speer', 'laterne', 'turm', 'brunnen'];
+  return allies.slice(0, POOL_SIZE).map((a) => a.id);
 }
 
 export function allyById(id: string): AllyType {

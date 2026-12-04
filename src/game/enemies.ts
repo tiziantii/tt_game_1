@@ -56,3 +56,5 @@ export function drawRoster(rng: Rng): EnemyId[] {
 
 /** Name in der aktuellen Sprache (steht in src/game/lang/). */
 export const enemyName = (id: string): string => t(`enemy.${id}.name`);
+/** Ein Satz, was diesen Gegner besonders macht (für die „Neu!“-Karte). */
+export const enemyText = (id: string): string => t(`enemy.${id}.text`);

@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { ALLIES, POOL_SIZE, allyById, drawPool } from '../allies';
+import { ALLIES, POOL_SIZE, STARTER_ALLIES, allyById, drawPool } from '../allies';
 import { HEROES, heroById } from '../heroes';
 import { FIELD, FIRE, FOREST_EDGE, canPlace, generateLayout, type Layout, type Point } from '../map';
 import { seededRng } from '../rng';
-import { BENCH_SIZE, EXP_BUY_AMOUNT, EXP_BUY_COST, EXP_PER_WAVE, EXP_TO_NEXT, REROLL_COST, Run, START_FIRE, START_GLUT } from '../run';
+import { BENCH_SIZE, EXP_PER_WAVE, EXP_TO_NEXT, PROTECTED_WAVES, REROLL_COST, Run, START_FIRE, START_GLUT } from '../run';
 import { allyStats } from '../stats';
 import { TRAITS, countFamilies, nextTier, traitBonus, traitEffectText } from '../traits';
 import { TOTAL_WAVES, WAVE_SECONDS, enemyCount, interest, waveSpawns } from '../waves';
@@ -199,17 +199,40 @@ describe('Laden, Bank und Aufstellung', () => {
     expect(run.shop[0]).toBe('bogen');
   });
 
-  it('EXP: jede Welle gibt EXP, und man kann EXP kaufen', () => {
+  it('EXP: das Level steigt von selbst mit den Wellen', () => {
     const run = bogenRun();
     run.endWave();
     expect(run.level).toBe(2); // 2 EXP reichen für Level 2
     expect(run.exp).toBe(EXP_PER_WAVE - EXP_TO_NEXT[0]);
-    run.glut = 10;
-    expect(run.buyExp()).toBe(0); // 3 EXP reichen noch nicht für Level 3
-    expect(run.exp).toBe(EXP_BUY_AMOUNT);
-    expect(run.buyExp()).toBe(1);
+    run.endWave();
     expect(run.level).toBe(3);
-    expect(run.glut).toBe(10 - 2 * EXP_BUY_COST);
+    run.endWave();
+    run.endWave();
+    expect(run.level).toBe(4);
+  });
+
+  it('in den ersten Wellen geht das Feuer nicht aus', () => {
+    const run = bogenRun();
+    run.hitFire(999);
+    expect(run.fire).toBe(1);
+    for (let i = 0; i < PROTECTED_WAVES; i++) run.endWave();
+    run.hitFire(999);
+    expect(run.fire).toBe(0);
+  });
+
+  it('Zinsen gibt es nur, wenn sie eingeschaltet sind', () => {
+    const off = new Run('ritterin', seededRng(1), { layout: testLayout, interest: false });
+    off.glut = 30;
+    expect(off.endWave().interest).toBe(0);
+    const on = new Run('ritterin', seededRng(1), { layout: testLayout });
+    on.glut = 30;
+    expect(on.endWave().interest).toBeGreaterThan(0);
+  });
+
+  it('die kurze Nacht ist nach 10 Wellen gewonnen', () => {
+    const run = new Run('ritterin', seededRng(1), { layout: testLayout, totalWaves: 10 });
+    for (let i = 0; i < 10; i++) run.endWave();
+    expect(run.won).toBe(true);
   });
 
   it('verkaufen gibt Glut zurück', () => {
@@ -270,6 +293,12 @@ describe('Karte und Wellen', () => {
     }
     expect(seen.size).toBeGreaterThan(10);
     expect(ALLIES.length).toBeGreaterThan(POOL_SIZE);
+  });
+
+  it('mit nur den Start-Verbündeten sind genau diese im Laden', () => {
+    expect(drawPool(seededRng(1), STARTER_ALLIES).sort()).toEqual([...STARTER_ALLIES].sort());
+    for (const f of ['menschen', 'tiere', 'gebaeude']) expect(STARTER_ALLIES.filter((id) => allyById(id).family === f).length).toBe(2);
+    expect(new Set(STARTER_ALLIES.map((id) => allyById(id).tier)).size).toBe(3);
   });
 
   it('20 Wellen, jede bringt mehr Gegner; Bosse in Welle 5, 10, 15 und 20', () => {
@@ -339,6 +368,7 @@ describe('Kisten und Gegenstände', () => {
   it('Ewige Flamme rettet das Feuer einmal', () => {
     const run = new Run('ritterin', fixedRng([0]), { layout: testLayout, pool: ['bogen'] });
     run.takeItem({ itemId: 'ewigeflamme', rarity: 'legendaer' });
+    run.wave = PROTECTED_WAVES; // nach den geschützten ersten Wellen
     expect(run.hitFire(100)).toBe(true);
     expect(run.fire).toBe(5);
     run.hitFire(100);

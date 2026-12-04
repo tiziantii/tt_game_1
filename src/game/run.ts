@@ -27,7 +27,8 @@ export type Loot = { item: OwnedItem; weapon?: undefined } | { weapon: OwnedWeap
 //  - Gekaufte Verbündete landen auf der Bank (6 Plätze).
 //  - Von der Bank zieht man sie frei auf die Wiese. Wie viele auf der Wiese stehen dürfen,
 //    hängt vom Level ab (Level 1 = 1 Verbündeter, Level 2 = 2, …).
-//  - Level steigt durch EXP: jede Welle gibt EXP, und man kann EXP mit Glut kaufen.
+//  - Level steigt von selbst: jede überstandene Welle gibt EXP (kaufen kann man EXP nicht,
+//    damit es für Einsteiger eine Sache weniger zu verstehen gibt).
 //  - Hat man 3 gleiche (egal ob Bank oder Wiese), verschmelzen sie zu einer höheren Stufe.
 //  - Der Laden zieht aus einem gemeinsamen Beutel mit begrenzten Kopien (siehe allies.ts).
 //    Welche Seltenheit kommt, hängt vom Level ab.
@@ -39,12 +40,15 @@ export const REROLL_COST = 1;
 export const BENCH_SIZE = 6;
 export const MAX_LEVEL = 8;
 export const EXP_PER_WAVE = 2;
-export const EXP_BUY_COST = 3; // Glut
-export const EXP_BUY_AMOUNT = 3;
+/** In den ersten Wellen kann das Feuer nicht ausgehen (bleibt bei 1), damit niemand sofort verliert. */
+export const PROTECTED_WAVES = 2;
 /** So viel Glut gibt es, wenn man eine Kiste überspringt. */
 export const SKIP_CHEST_GLUT = 1;
-/** EXP, die man braucht, um von Level n auf n+1 zu kommen (Index 0 = von 1 auf 2). */
-export const EXP_TO_NEXT = [2, 4, 8, 12, 18, 26, 34] as const;
+/**
+ * EXP, die man braucht, um von Level n auf n+1 zu kommen (Index 0 = von 1 auf 2).
+ * Mit 2 EXP pro Welle: Level 2 nach Welle 1, 3 nach 2, 4 nach 4, 5 nach 6, 6 nach 8, 7 nach 11, 8 nach 14.
+ */
+export const EXP_TO_NEXT = [2, 2, 4, 4, 4, 6, 6] as const;
 
 export interface Unit {
   uid: number;
@@ -66,6 +70,16 @@ export interface RunOptions {
   roster?: EnemyId[];
   /** Rundenübergreifende Boni (Heldenstufe, Talente, Werkstatt), siehe meta.ts. */
   base?: Modifiers;
+  /** Wie viele Wellen diese Nacht hat (kurze Nacht 10, lange Nacht 20). */
+  totalWaves?: number;
+  /** Wie zäh die Gegner sind (1 = normal). Die kurze Nacht ist etwas zäher, damit sie spannend bleibt. */
+  enemyHp?: number;
+  /** Zinsen auf gesparte Glut? Für Einsteiger erst ab der dritten Runde (siehe meta.ts). */
+  interest?: boolean;
+  /** Welche Verbündeten freigeschaltet sind (sonst alle). */
+  available?: readonly string[];
+  /** Waffe aus der Waffenkammer, mit der der Held startet. */
+  weapon?: OwnedWeapon | null;
 }
 
 export class Run {
@@ -90,6 +104,9 @@ export class Run {
   readonly pool: string[];
   readonly roster: EnemyId[];
   readonly base: Modifiers;
+  readonly totalWaves: number;
+  readonly enemyHp: number;
+  readonly interestOn: boolean;
   private nextUid = 1;
 
   constructor(
@@ -98,7 +115,11 @@ export class Run {
     options: RunOptions = {},
   ) {
     this.layout = options.layout ?? generateLayout(rng);
-    this.pool = options.pool ?? drawPool(rng);
+    this.pool = options.pool ?? drawPool(rng, options.available);
+    this.totalWaves = options.totalWaves ?? TOTAL_WAVES;
+    this.enemyHp = options.enemyHp ?? 1;
+    this.interestOn = options.interest ?? true;
+    this.weapon = options.weapon ?? null;
     this.roster = options.roster ?? drawRoster(rng);
     this.base = options.base ?? emptyModifiers();
     this.glut = START_GLUT + this.base.startGlut;
@@ -121,11 +142,11 @@ export class Run {
   }
 
   get finished(): boolean {
-    return this.fire <= 0 || this.wave >= TOTAL_WAVES;
+    return this.fire <= 0 || this.wave >= this.totalWaves;
   }
 
   get won(): boolean {
-    return this.fire > 0 && this.wave >= TOTAL_WAVES;
+    return this.fire > 0 && this.wave >= this.totalWaves;
   }
 
   /** Wie viele Verbündete gleichzeitig auf der Wiese stehen dürfen. */
@@ -155,16 +176,6 @@ export class Run {
     }
     if (this.level >= MAX_LEVEL) this.exp = 0;
     return levels;
-  }
-
-  canBuyExp(): boolean {
-    return this.level < MAX_LEVEL && this.glut >= EXP_BUY_COST;
-  }
-
-  buyExp(): number {
-    if (!this.canBuyExp()) return -1;
-    this.glut -= EXP_BUY_COST;
-    return this.gainExp(EXP_BUY_AMOUNT);
   }
 
   // ---------- Laden ----------
@@ -427,7 +438,9 @@ export class Run {
   // ---------- Feuer, Kisten, Wellen ----------
 
   hitFire(amount: number): boolean {
-    this.fire = Math.max(0, this.fire - amount);
+    // In den ersten Wellen bleibt immer ein Funke übrig.
+    const floor = this.wave < PROTECTED_WAVES ? 1 : 0;
+    this.fire = Math.max(floor, this.fire - amount);
     if (this.fire === 0 && this.revivesUsed < this.mods.revives) {
       this.revivesUsed += 1;
       this.fire = 5;
@@ -486,7 +499,7 @@ export class Run {
   endWave(): { reward: number; healed: number; income: number; interest: number; levelUps: number } {
     this.wave += 1;
     const reward = waveReward(this.wave);
-    const bonus = interest(this.glut);
+    const bonus = this.interestOn ? interest(this.glut) : 0;
     const mods = this.mods;
     let healed = 0;
     let income = mods.incomePerWave;

@@ -3,10 +3,10 @@ import { Battle } from './combat';
 import { heroById } from './heroes';
 import { FIELD, FIRE, type Point } from './map';
 import { seededRng } from './rng';
-import { EXP_BUY_COST, Run, type Unit } from './run';
+import { Run, type Unit } from './run';
 import { auraRadius } from './stats';
 import type { Modifiers } from './items';
-import { TOTAL_WAVES } from './waves';
+import { NIGHT_ENEMY_HP, NIGHT_WAVES, type NightLength } from './waves';
 
 // Balancing-Simulation: Ein einfacher Computer-Spieler spielt viele Runden.
 // So sehen wir, wie weit man im Schnitt kommt, ohne jedes Mal selbst zu spielen.
@@ -95,16 +95,6 @@ function shopPhase(run: Run, strategy: Strategy, rng: () => number): void {
   }
   const owned = (id: string) => run.allUnits().filter((u) => u.allyId === id).length;
   for (let guard = 0; guard < 30; guard++) {
-    // Clever: EXP kaufen, wenn das Team voll ist und noch Glut übrig ist
-    if (strategy === 'clever' && run.board.length >= run.teamSize && run.glut >= EXP_BUY_COST + 3 && run.canBuyExp()) {
-      run.buyExp();
-      fillBoard(run, strategy, rng);
-      continue;
-    }
-    if (strategy === 'zufall' && rng() < 0.15 && run.canBuyExp()) {
-      run.buyExp();
-      continue;
-    }
     const options = run.shop
       .map((id, i) => ({ id, i }))
       .filter((o): o is { id: string; i: number } => o.id !== null && run.canAfford(o.i));
@@ -146,10 +136,26 @@ function heroSpot(run: Run, radius: number): Point {
   return best;
 }
 
-export function simulateRun(heroId: string, seed: number, strategy: Strategy, base?: Modifiers): SimResult {
+/** Wie eine Runde aufgesetzt ist: Nachtlänge, freigeschaltete Verbündete, Zinsen. */
+export interface SimSetup {
+  night?: NightLength;
+  available?: readonly string[];
+  interest?: boolean;
+  /** Nur zum Ausprobieren: andere Gegner-Zähigkeit als in NIGHT_ENEMY_HP. */
+  enemyHp?: number;
+}
+
+export function simulateRun(heroId: string, seed: number, strategy: Strategy, base?: Modifiers, setup: SimSetup = {}): SimResult {
   const rng = seededRng(seed);
   const hero = heroById(heroId);
-  const run = new Run(heroId, rng, { base });
+  const night = setup.night ?? 'lang';
+  const run = new Run(heroId, rng, {
+    base,
+    totalWaves: NIGHT_WAVES[night],
+    enemyHp: setup.enemyHp ?? NIGHT_ENEMY_HP[night],
+    available: setup.available,
+    interest: setup.interest,
+  });
   while (!run.finished) {
     shopPhase(run, strategy, rng);
     const pos = strategy === 'clever' ? heroSpot(run, auraRadius(hero, run.mods)) : { x: FIRE.x, y: FIRE.y - 140 };
@@ -164,10 +170,10 @@ export function simulateRun(heroId: string, seed: number, strategy: Strategy, ba
   return { wave: run.wave, won: run.won, fire: run.fire };
 }
 
-export function summary(heroId: string, strategy: Strategy, runs = 200, base?: Modifiers) {
-  const results = Array.from({ length: runs }, (_, i) => simulateRun(heroId, 1000 + i, strategy, base));
+export function summary(heroId: string, strategy: Strategy, runs = 200, base?: Modifiers, setup: SimSetup = {}) {
+  const results = Array.from({ length: runs }, (_, i) => simulateRun(heroId, 1000 + i, strategy, base, setup));
   const avgWave = results.reduce((s, r) => s + r.wave, 0) / runs;
   const winRate = results.filter((r) => r.won).length / runs;
-  return { heroId, strategy, avgWave: Math.round(avgWave * 10) / 10, winRate: Math.round(winRate * 100), total: TOTAL_WAVES };
+  return { heroId, strategy, avgWave: Math.round(avgWave * 10) / 10, winRate: Math.round(winRate * 100), total: NIGHT_WAVES[setup.night ?? 'lang'] };
 }
 
