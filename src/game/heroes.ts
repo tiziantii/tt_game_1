@@ -1,10 +1,14 @@
+import { t } from './i18n';
 import type { Modifiers } from './items';
 
-// Alle Helden. Ein neuer Held = ein neuer Eintrag in dieser Liste.
+// Alle Helden. Ein neuer Held = ein neuer Eintrag in dieser Liste
+// (plus Texte in src/game/lang/ unter hero.<id>.… und perk.<id>.…).
 // Jeder Held hat eine Aura (wirkt dauerhaft auf Verbündete in seiner Nähe)
 // und eine Spezialfähigkeit (Knopf, danach kurze Abklingzeit).
 // Dazu kommen „Talente“: Mit jeder Heldenstufe (rundenübergreifend, siehe meta.ts)
 // wird der Held stärker, und auf bestimmten Stufen lernt er etwas Neues.
+// Am Anfang hat man nur den ersten Helden (price 0). Die anderen schaltet man
+// mit Mondsteinen frei.
 
 export type AuraEffect =
   | { kind: 'damage'; bonus: number } // z. B. 0.5 = +50 % Schaden
@@ -13,90 +17,84 @@ export type AuraEffect =
 
 export type SpecialEffect =
   | { kind: 'shockwave'; radius: number; damage: number; pushBack: number }
-  | { kind: 'sleep'; radius: number; seconds: number };
+  | { kind: 'sleep'; radius: number; seconds: number }
+  | { kind: 'volley'; radius: number; damage: number }; // trifft alle Gegner im Umkreis
 
 /** Ein Talent, das der Held auf einer bestimmten Heldenstufe lernt. */
 export interface HeroPerk {
+  id: string;
   level: number;
-  name: string;
-  text: string;
   apply(m: Modifiers): void;
 }
 
 /** Platz für spätere Skins (andere Kleidung/Farben). Noch keine im Spiel. */
 export interface HeroSkin {
   id: string;
-  name: string;
   price: number; // in Mondsteinen, nie Echtgeld
 }
 
 export interface Hero {
   id: string;
-  name: string;
-  title: string;
   color: number;
+  price: number; // Mondsteine zum Freischalten (0 = von Anfang an da)
   moveSpeed: number; // Pixel pro Sekunde
-  attack: { range: number; damage: number; cooldownMs: number };
-  aura: { name: string; radius: number; effect: AuraEffect; text: string };
-  special: { name: string; cooldownMs: number; effect: SpecialEffect; text: string };
+  /** Grundangriff ohne Waffe; `weapon` sagt, welche Waffenart das ist. */
+  attack: { range: number; damage: number; cooldownMs: number; weapon: string };
+  aura: { radius: number; effect: AuraEffect };
+  special: { cooldownMs: number; effect: SpecialEffect };
   perks: readonly HeroPerk[];
   skins: readonly HeroSkin[];
 }
 
 export const HEROES: readonly Hero[] = [
   {
-    id: 'ritterin',
-    name: 'Ritterin Mara',
-    title: 'Mutige Beschützerin',
-    color: 0xe0b341,
-    moveSpeed: 420,
-    attack: { range: 110, damage: 9, cooldownMs: 700 },
-    aura: {
-      name: 'Mut-Aura',
-      radius: 170,
-      effect: { kind: 'damage', bonus: 0.5 },
-      text: 'Verbündete in ihrer Nähe machen 50 % mehr Schaden.',
-    },
-    special: {
-      name: 'Schildstoß',
-      cooldownMs: 8000,
-      effect: { kind: 'shockwave', radius: 160, damage: 40, pushBack: 90 },
-      text: 'Stößt Gegner in der Nähe zurück und trifft sie.',
-    },
+    id: 'waldlaeuferin',
+    color: 0x6fbf4a,
+    price: 0,
+    moveSpeed: 440,
+    attack: { range: 210, damage: 10, cooldownMs: 600, weapon: 'bogen' },
+    aura: { radius: 180, effect: { kind: 'damage', bonus: 0.3 } },
+    special: { cooldownMs: 9000, effect: { kind: 'volley', radius: 180, damage: 45 } },
     perks: [
-      { level: 2, name: 'Dicke Holzscheite', text: 'Das Feuer hält 4 mehr aus.', apply: (m) => (m.fireMax += 4) },
-      { level: 4, name: 'Breiter Schild', text: 'Ihre Aura ist 15 % größer.', apply: (m) => (m.auraRadius += 0.15) },
-      { level: 6, name: 'Wirbelschlag', text: 'Ihre Schläge treffen auch Gegner direkt daneben.', apply: (m) => (m.heroSplash = Math.max(m.heroSplash, 60)) },
-      { level: 8, name: 'Mutiger Ruf', text: 'Ihre Aura macht Verbündete zusätzlich 15 % schneller.', apply: (m) => m.auraExtra.push({ kind: 'speed', bonus: 0.15 }) },
-      { level: 10, name: 'Schutzflamme', text: 'Einmal pro Runde geht das Feuer nicht aus, sondern brennt mit 5 wieder auf.', apply: (m) => (m.revives += 1) },
+      { id: 'koecher', level: 2, apply: (m) => (m.startGlut += 1) },
+      { id: 'blick', level: 4, apply: (m) => (m.auraRadius += 0.15) },
+      { id: 'durchschuss', level: 6, apply: (m) => (m.heroSplash = Math.max(m.heroSplash, 45)) },
+      { id: 'falke', level: 8, apply: (m) => m.auraExtra.push({ kind: 'speed', bonus: 0.15 }) },
+      { id: 'regen', level: 10, apply: (m) => (m.specialCooldown += 0.3) },
+    ],
+    skins: [],
+  },
+  {
+    id: 'ritterin',
+    color: 0xe0b341,
+    price: 25,
+    moveSpeed: 420,
+    attack: { range: 110, damage: 9, cooldownMs: 700, weapon: 'schwert' },
+    aura: { radius: 170, effect: { kind: 'damage', bonus: 0.5 } },
+    special: { cooldownMs: 8000, effect: { kind: 'shockwave', radius: 160, damage: 40, pushBack: 90 } },
+    perks: [
+      { id: 'holz', level: 2, apply: (m) => (m.fireMax += 4) },
+      { id: 'schild', level: 4, apply: (m) => (m.auraRadius += 0.15) },
+      { id: 'wirbel', level: 6, apply: (m) => (m.heroSplash = Math.max(m.heroSplash, 60)) },
+      { id: 'ruf', level: 8, apply: (m) => m.auraExtra.push({ kind: 'speed', bonus: 0.15 }) },
+      { id: 'flamme', level: 10, apply: (m) => (m.revives += 1) },
     ],
     skins: [],
   },
   {
     id: 'barde',
-    name: 'Barde Linus',
-    title: 'Fröhlicher Musikant',
     color: 0x5fc9a8,
+    price: 35,
     moveSpeed: 460,
-    attack: { range: 150, damage: 5, cooldownMs: 600 },
-    aura: {
-      name: 'Rhythmus-Aura',
-      radius: 180,
-      effect: { kind: 'speed', bonus: 0.4 },
-      text: 'Verbündete in seiner Nähe greifen 40 % schneller an.',
-    },
-    special: {
-      name: 'Schlaflied',
-      cooldownMs: 10000,
-      effect: { kind: 'sleep', radius: 220, seconds: 2.5 },
-      text: 'Gegner in der Nähe schlafen kurz ein.',
-    },
+    attack: { range: 150, damage: 5, cooldownMs: 600, weapon: 'zauberstab' },
+    aura: { radius: 180, effect: { kind: 'speed', bonus: 0.4 } },
+    special: { cooldownMs: 10000, effect: { kind: 'sleep', radius: 220, seconds: 2.5 } },
     perks: [
-      { level: 2, name: 'Trinkgeld', text: 'Jede Runde startet mit 1 Glut mehr.', apply: (m) => (m.startGlut += 1) },
-      { level: 4, name: 'Lauter Takt', text: 'Seine Aura ist 15 % größer.', apply: (m) => (m.auraRadius += 0.15) },
-      { level: 6, name: 'Wiegenlied', text: 'Das Schlaflied heilt das Feuer um 1.', apply: (m) => (m.specialHeal += 1) },
-      { level: 8, name: 'Mitreißend', text: 'Seine Aura gibt Verbündeten zusätzlich 15 % Schaden.', apply: (m) => m.auraExtra.push({ kind: 'damage', bonus: 0.15 }) },
-      { level: 10, name: 'Zugabe!', text: 'Das Schlaflied lädt 30 % schneller.', apply: (m) => (m.specialCooldown += 0.3) },
+      { id: 'trinkgeld', level: 2, apply: (m) => (m.startGlut += 1) },
+      { id: 'takt', level: 4, apply: (m) => (m.auraRadius += 0.15) },
+      { id: 'wiegenlied', level: 6, apply: (m) => (m.specialHeal += 1) },
+      { id: 'mitreissend', level: 8, apply: (m) => m.auraExtra.push({ kind: 'damage', bonus: 0.15 }) },
+      { id: 'zugabe', level: 10, apply: (m) => (m.specialCooldown += 0.3) },
     ],
     skins: [],
   },
@@ -106,4 +104,17 @@ export function heroById(id: string): Hero {
   const hero = HEROES.find((h) => h.id === id);
   if (!hero) throw new Error(`Unbekannter Held: ${id}`);
   return hero;
+}
+
+/** Texte des Helden in der aktuellen Sprache: name, title, aura, auraText, special, specialText. */
+export function heroText(hero: Hero, field: 'name' | 'title' | 'aura' | 'auraText' | 'special' | 'specialText'): string {
+  return t(`hero.${hero.id}.${field}`);
+}
+
+export function perkName(hero: Hero, perk: HeroPerk): string {
+  return t(`perk.${hero.id}.${perk.id}.name`);
+}
+
+export function perkText(hero: Hero, perk: HeroPerk): string {
+  return t(`perk.${hero.id}.${perk.id}.text`);
 }

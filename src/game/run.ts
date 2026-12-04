@@ -5,6 +5,7 @@ import {
   SELL_ITEM_GLUT,
   chestChoices,
   emptyModifiers,
+  rollRarity,
   modifiersFor,
   type ChestKind,
   type Modifiers,
@@ -15,6 +16,10 @@ import type { Rng } from './rng';
 import type { UnitLevel } from './stats';
 import { countFamilies, type FamilyCounts } from './traits';
 import { TOTAL_WAVES, interest, waveReward } from './waves';
+import { SELL_WEAPON_GLUT, WEAPON_CHEST_CHANCE, rollWeapon, weaponBonus, type OwnedWeapon } from './weapons';
+
+/** Eine Belohnung aus einer Kiste: ein Gegenstand für den Rucksack oder eine Waffe für den Helden. */
+export type Loot = { item: OwnedItem; weapon?: undefined } | { weapon: OwnedWeapon; item?: undefined };
 
 // Der Zustand eines Laufs (ohne Grafik): Glut, Feuer, Level, Laden, Bank, Aufstellung, Rucksack.
 //
@@ -75,6 +80,8 @@ export class Run {
   /** Nur das allererste Neu-Würfeln des Laufs ist gratis. */
   freeRerollUsed = false;
   items: OwnedItem[] = [];
+  /** Die Waffe des Helden (null = Grundangriff des Helden). */
+  weapon: OwnedWeapon | null = null;
   chests: ChestKind[] = [];
   revivesUsed = 0;
   board: BoardUnit[] = [];
@@ -102,7 +109,11 @@ export class Run {
   // ---------- allgemein ----------
 
   get mods(): Modifiers {
-    return modifiersFor(this.items, this.base);
+    const m = modifiersFor(this.items, this.base);
+    // Extra-Boni der Waffe, die nicht nur den Angriff betreffen
+    m.auraRadius += weaponBonus(this.weapon, 'aura');
+    m.specialCooldown += weaponBonus(this.weapon, 'special');
+    return m;
   }
 
   get fireMax(): number {
@@ -385,10 +396,33 @@ export class Run {
     return false;
   }
 
-  openChest(): { kind: ChestKind; choices: OwnedItem[] } | null {
+  /** Öffnet die nächste Kiste: 3 Belohnungen zur Wahl, manchmal ist eine Waffe dabei (Goldkiste immer). */
+  openChest(): { kind: ChestKind; choices: Loot[] } | null {
     const kind = this.chests.shift();
     if (!kind) return null;
-    return { kind, choices: chestChoices(kind, this.wave, this.rng) };
+    const choices: Loot[] = chestChoices(kind, this.wave, this.rng).map((item) => ({ item }));
+    if (kind === 'gold' || this.rng() < WEAPON_CHEST_CHANCE) {
+      const rarity = kind === 'gold' ? 'legendaer' : rollRarity(kind, this.wave, this.rng);
+      choices[choices.length - 1] = { weapon: rollWeapon(rarity, this.rng) };
+    }
+    return { kind, choices };
+  }
+
+  /** Belohnung nehmen: Waffe wird ausgerüstet, Gegenstand kommt in den Rucksack (`replace` bei vollem Rucksack). */
+  takeLoot(loot: Loot, replace?: number): boolean {
+    if (loot.weapon) {
+      this.equipWeapon(loot.weapon);
+      return true;
+    }
+    return this.takeItem(loot.item, replace);
+  }
+
+  /** Waffe ausrüsten. Die alte wird für Glut verkauft. Gibt die Glut zurück. */
+  equipWeapon(weapon: OwnedWeapon): number {
+    const glut = this.weapon ? SELL_WEAPON_GLUT[this.weapon.rarity] : 0;
+    this.glut += glut;
+    this.weapon = weapon;
+    return glut;
   }
 
   backpackFull(): boolean {

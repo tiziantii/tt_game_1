@@ -16,7 +16,7 @@ export const WAVE_SECONDS = 30;
 /** In den letzten Sekunden kommen keine neuen Gegner mehr. */
 export const SPAWN_STOP_SECONDS = 4;
 /** Um so viel werden Gegner pro Welle zäher. Wichtiger Balancing-Regler. */
-export const HP_GROWTH = 1.125;
+export const HP_GROWTH = 1.13;
 /** Wie viele Gegner pro Welle kommen: Grundzahl + Zuwachs je Welle. */
 export const COUNT_BASE = 6;
 export const COUNT_PER_WAVE = 2.6;

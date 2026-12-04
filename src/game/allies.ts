@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { shuffle, type Rng } from './rng';
 
 // Alle Verbündeten. Jeder gehört zu einer Familie (Menschen, Tiere, Gebäude).
@@ -16,7 +17,6 @@ export type AllyAbility =
 
 export interface AllyType {
   id: string;
-  name: string;
   family: Family;
   letter: string; // Platzhalter-Symbol bis echte Grafik da ist
   /** Seltenheit 1–3: höhere Stufen sind stärker, teurer und kommen erst mit höherem Level öfter. */
@@ -26,14 +26,12 @@ export interface AllyType {
   damage: number;
   cooldownMs: number;
   ability: AllyAbility;
-  text: string;
 }
 
-export const FAMILY_NAMES: Record<Family, string> = {
-  menschen: 'Menschen',
-  tiere: 'Tiere',
-  gebaeude: 'Gebäude',
-};
+// Namen und Beschreibungen stehen in den Sprachdateien (src/game/lang/), Schlüssel ally.<id>.name / .text
+export const familyName = (f: Family): string => t(`family.${f}`);
+export const allyName = (id: string): string => t(`ally.${id}.name`);
+export const allyText = (id: string): string => t(`ally.${id}.text`);
 
 export const FAMILY_COLORS: Record<Family, number> = {
   menschen: 0x4f8fe0,
@@ -43,20 +41,20 @@ export const FAMILY_COLORS: Record<Family, number> = {
 
 export const ALLIES: readonly AllyType[] = [
   // Menschen
-  { id: 'bogen', name: 'Bogenschützin', family: 'menschen', letter: 'B', tier: 1, cost: 1, range: 220, damage: 11, cooldownMs: 800, ability: { kind: 'attack' }, text: 'Schießt weit.' },
-  { id: 'speer', name: 'Speerträger', family: 'menschen', letter: 'S', tier: 2, cost: 2, range: 130, damage: 22, cooldownMs: 900, ability: { kind: 'attack' }, text: 'Sticht kräftig zu.' },
-  { id: 'fackel', name: 'Fackelträgerin', family: 'menschen', letter: 'F', tier: 1, cost: 1, range: 150, damage: 7, cooldownMs: 420, ability: { kind: 'attack' }, text: 'Wirbelt schnell mit der Fackel.' },
-  { id: 'heilerin', name: 'Kräuterheilerin', family: 'menschen', letter: 'H', tier: 2, cost: 2, range: 150, damage: 8, cooldownMs: 1000, ability: { kind: 'heal', perWave: 2 }, text: 'Heilt das Feuer nach jeder Welle.' },
+  { id: 'bogen', family: 'menschen', letter: 'B', tier: 1, cost: 1, range: 220, damage: 11, cooldownMs: 800, ability: { kind: 'attack' } },
+  { id: 'speer', family: 'menschen', letter: 'S', tier: 2, cost: 2, range: 130, damage: 22, cooldownMs: 900, ability: { kind: 'attack' } },
+  { id: 'fackel', family: 'menschen', letter: 'F', tier: 1, cost: 1, range: 150, damage: 7, cooldownMs: 420, ability: { kind: 'attack' } },
+  { id: 'heilerin', family: 'menschen', letter: 'H', tier: 2, cost: 2, range: 150, damage: 8, cooldownMs: 1000, ability: { kind: 'heal', perWave: 2 } },
   // Tiere
-  { id: 'wolf', name: 'Wolf', family: 'tiere', letter: 'W', tier: 2, cost: 2, range: 110, damage: 20, cooldownMs: 650, ability: { kind: 'attack' }, text: 'Schnell und bissig.' },
-  { id: 'eule', name: 'Eule', family: 'tiere', letter: 'E', tier: 1, cost: 1, range: 260, damage: 7, cooldownMs: 550, ability: { kind: 'attack' }, text: 'Sieht alles, pickt oft.' },
-  { id: 'baer', name: 'Bär', family: 'tiere', letter: 'Ä', tier: 3, cost: 3, range: 110, damage: 60, cooldownMs: 1300, ability: { kind: 'splash', radius: 45 }, text: 'Langsam, aber stark. Seine Tatze trifft mehrere.' },
-  { id: 'frosch', name: 'Klebefrosch', family: 'tiere', letter: 'K', tier: 1, cost: 1, range: 170, damage: 5, cooldownMs: 800, ability: { kind: 'slow', factor: 0.5, seconds: 1.5 }, text: 'Klebrige Zunge macht Gegner langsam.' },
+  { id: 'wolf', family: 'tiere', letter: 'W', tier: 2, cost: 2, range: 110, damage: 20, cooldownMs: 650, ability: { kind: 'attack' } },
+  { id: 'eule', family: 'tiere', letter: 'E', tier: 1, cost: 1, range: 260, damage: 7, cooldownMs: 550, ability: { kind: 'attack' } },
+  { id: 'baer', family: 'tiere', letter: 'Ä', tier: 3, cost: 3, range: 110, damage: 60, cooldownMs: 1300, ability: { kind: 'splash', radius: 45 } },
+  { id: 'frosch', family: 'tiere', letter: 'K', tier: 1, cost: 1, range: 170, damage: 5, cooldownMs: 800, ability: { kind: 'slow', factor: 0.5, seconds: 1.5 } },
   // Gebäude
-  { id: 'turm', name: 'Wachturm', family: 'gebaeude', letter: 'T', tier: 3, cost: 3, range: 300, damage: 26, cooldownMs: 1100, ability: { kind: 'attack' }, text: 'Sehr große Reichweite.' },
-  { id: 'katapult', name: 'Katapult', family: 'gebaeude', letter: 'P', tier: 3, cost: 3, range: 320, damage: 30, cooldownMs: 2000, ability: { kind: 'splash', radius: 70 }, text: 'Trifft mehrere Gegner auf einmal.' },
-  { id: 'laterne', name: 'Schlaflaterne', family: 'gebaeude', letter: 'L', tier: 1, cost: 1, range: 140, damage: 3, cooldownMs: 500, ability: { kind: 'slow', factor: 0.6, seconds: 1 }, text: 'Ihr Licht macht Gegner müde und langsam.' },
-  { id: 'brunnen', name: 'Glutbrunnen', family: 'gebaeude', letter: 'G', tier: 2, cost: 2, range: 0, damage: 0, cooldownMs: 0, ability: { kind: 'income', perWave: 1 }, text: 'Bringt nach jeder Welle 1 Glut (Stufe 2: 2, Stufe 3: 3).' },
+  { id: 'turm', family: 'gebaeude', letter: 'T', tier: 3, cost: 3, range: 300, damage: 26, cooldownMs: 1100, ability: { kind: 'attack' } },
+  { id: 'katapult', family: 'gebaeude', letter: 'P', tier: 3, cost: 3, range: 320, damage: 30, cooldownMs: 2000, ability: { kind: 'splash', radius: 70 } },
+  { id: 'laterne', family: 'gebaeude', letter: 'L', tier: 1, cost: 1, range: 140, damage: 3, cooldownMs: 500, ability: { kind: 'slow', factor: 0.6, seconds: 1 } },
+  { id: 'brunnen', family: 'gebaeude', letter: 'G', tier: 2, cost: 2, range: 0, damage: 0, cooldownMs: 0, ability: { kind: 'income', perWave: 1 } },
 ];
 
 export const POOL_SIZE = 8;

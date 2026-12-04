@@ -4,7 +4,7 @@ import type { Hero } from './heroes';
 import { CHEST_CHANCE, type ChestKind, type Modifiers } from './items';
 import { FIRE, SPAWN_Y, type Point } from './map';
 import type { Run } from './run';
-import { allyStats, auraRadius, heroDamage, specialCooldown } from './stats';
+import { allyStats, auraRadius, heroAttack, specialCooldown } from './stats';
 import { WAVE_SECONDS, waveSpawns, type Spawn } from './waves';
 
 // Der Kampf einer Welle, ganz ohne Grafik. Die Szene ruft step() ca. 60-mal pro
@@ -280,14 +280,15 @@ export class Battle {
   private heroAttacks(dtMs: number, events: CombatEvent[]): void {
     this.heroCooldown -= dtMs;
     if (this.heroCooldown > 0) return;
-    const target = this.findTarget(this.heroPos, this.hero.attack.range);
+    const attack = heroAttack(this.hero, this.run.weapon, this.mods);
+    const target = this.findTarget(this.heroPos, attack.range);
     if (!target) return;
-    this.heroCooldown = this.hero.attack.cooldownMs;
+    this.heroCooldown = attack.cooldownMs;
     events.push({ kind: 'shot', from: { ...this.heroPos }, to: { x: target.x, y: target.y }, uid: null, source: 'hero' });
-    const damage = heroDamage(this.hero, this.mods);
-    if (this.mods.heroSplash > 0) {
-      events.push({ kind: 'splash', at: { x: target.x, y: target.y }, radius: this.mods.heroSplash });
-      for (const e of this.enemiesNear(target, this.mods.heroSplash)) this.hit(e, damage, events);
+    const damage = attack.damage;
+    if (attack.splash > 0) {
+      events.push({ kind: 'splash', at: { x: target.x, y: target.y }, radius: attack.splash });
+      for (const e of this.enemiesNear(target, attack.splash)) this.hit(e, damage, events);
     } else {
       this.hit(target, damage, events);
     }
@@ -315,7 +316,9 @@ export class Battle {
         e.sleepUntil = this.time + effect.seconds * 400; // Bosse sind nur kurz müde
         continue;
       }
-      if (effect.kind === 'shockwave') {
+      if (effect.kind === 'volley') {
+        this.hit(e, Math.round(effect.damage * (1 + this.mods.heroDamage)), events);
+      } else if (effect.kind === 'shockwave') {
         // vom Helden weg schubsen (Bosse nur ein bisschen)
         const ox = e.x - this.heroPos.x;
         const oy = e.y - this.heroPos.y;

@@ -2,6 +2,7 @@ import type { AllyType } from './allies';
 import type { Hero } from './heroes';
 import { emptyModifiers, type Modifiers } from './items';
 import { TRAITS, traitBonus, type FamilyCounts } from './traits';
+import { weaponAttack, type OwnedWeapon } from './weapons';
 
 // Rechnet aus, wie stark ein Verbündeter gerade ist:
 // Grundwerte × Stufe × Familien-Bonus × Gegenstände × Helden-Aura (wenn der Held nah genug ist).
@@ -64,7 +65,22 @@ export function specialCooldown(hero: Hero, mods: Modifiers): number {
   return Math.round(hero.special.cooldownMs * Math.max(0.4, 1 - mods.specialCooldown));
 }
 
-/** Schaden des Helden selbst (Grundwert × Gegenstände × Heldenstufe). */
-export function heroDamage(hero: Hero, mods: Modifiers): number {
-  return Math.round(hero.attack.damage * (1 + mods.damage + mods.heroDamage));
+export interface HeroAttack {
+  range: number;
+  damage: number;
+  cooldownMs: number;
+  splash: number;
+}
+
+/** Wie der Held angreift: mit Waffe (falls ausgerüstet) oder mit seinem Grundangriff. */
+export function heroAttack(hero: Hero, weapon: OwnedWeapon | null, mods: Modifiers): HeroAttack {
+  const base = weapon
+    ? weaponAttack(weapon)
+    : { range: hero.attack.range, damage: hero.attack.damage, cooldownMs: hero.attack.cooldownMs, splash: 0 };
+  return {
+    range: base.range,
+    damage: Math.round(base.damage * (1 + mods.damage + mods.heroDamage)),
+    cooldownMs: base.cooldownMs,
+    splash: Math.max(base.splash, mods.heroSplash),
+  };
 }
