@@ -14,7 +14,8 @@ import {
 import { FIRE, PLACE_MIN_GAP, canPlace, generateLayout, type Layout, type Point } from './map';
 import type { Rng } from './rng';
 import type { UnitLevel } from './stats';
-import { countFamilies, type FamilyCounts } from './traits';
+import { heroById } from './heroes';
+import { countFamilies, roleBonus, type TraitCounts } from './traits';
 import { TOTAL_WAVES, interest, waveReward } from './waves';
 import { SELL_WEAPON_GLUT, WEAPON_CHEST_CHANCE, rollWeapon, weaponBonus, type OwnedWeapon } from './weapons';
 
@@ -158,10 +159,15 @@ export class Run {
     return this.level >= MAX_LEVEL ? 0 : EXP_TO_NEXT[this.level - 1];
   }
 
-  familyCounts(): FamilyCounts {
+  /** Familien und Rollen auf der Wiese. Der Held zählt für seine Lieblingsrolle mit. */
+  familyCounts(): TraitCounts {
     const counts = countFamilies(this.board.map((u) => u.allyId));
     const extra = this.mods.extraFamily;
-    return { menschen: counts.menschen + extra, tiere: counts.tiere + extra, gebaeude: counts.gebaeude + extra };
+    counts.menschen += extra;
+    counts.tiere += extra;
+    counts.gebaeude += extra;
+    counts[heroById(this.heroId).leads] += 1;
+    return counts;
   }
 
   // ---------- Level ----------
@@ -509,6 +515,8 @@ export class Run {
       if (ally.ability.kind === 'heal') healed += ally.ability.perWave * mul;
       if (ally.ability.kind === 'income') income += ally.ability.perWave * mul;
     }
+    // Helfer-Bonus: das Feuer heilt nach jeder Welle
+    healed += roleBonus('helfer', this.familyCounts());
     this.glut += reward + income + bonus;
     this.fire = Math.min(this.fireMax, this.fire + healed);
     const levelUps = this.gainExp(EXP_PER_WAVE);

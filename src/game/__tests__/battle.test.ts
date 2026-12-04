@@ -4,9 +4,9 @@ import { heroById } from '../heroes';
 import { FIRE, SPAWN_Y, type Layout } from '../map';
 import { seededRng } from '../rng';
 import { Run } from '../run';
-import { WAVE_SECONDS } from '../waves';
+import { SPAWN_SECONDS } from '../waves';
 
-// Der Kampf: Gegner kommen von vorne als Masse, pusten am Feuer, Welle dauert WAVE_SECONDS.
+// Der Kampf: Gegner kommen von vorne als Masse, pusten am Feuer, die Welle endet beim letzten Gegner.
 
 const hero = heroById('ritterin');
 const empty: Layout = { obstacles: [] };
@@ -43,21 +43,30 @@ describe('Wellen-Kampf', () => {
     }
   });
 
-  it('nach der Wellenzeit schlafen alle übrigen Gegner ein', () => {
+  it('die Welle endet nicht von allein: übrige Gegner pusten weiter', () => {
     const run = new Run('ritterin', seededRng(2), { layout: empty, roster: ['brummer'] });
-    run.fire = 999;
+    run.fire = 9999;
     const battle = new Battle(run, hero, 8, farAway);
-    const events = play(battle, WAVE_SECONDS * 1000 + 200);
+    play(battle, SPAWN_SECONDS * 1000 + 15000);
+    expect(battle.done).toBe(false);
+    expect(battle.enemies.length).toBeGreaterThan(0);
+    expect(battle.remaining).toBe(battle.enemies.length);
+  });
+
+  it('die Welle endet, sobald der letzte Gegner geplatzt ist', () => {
+    const run = new Run('ritterin', seededRng(3), { layout: empty, roster: ['kobold'] });
+    run.fire = 9999;
+    const battle = new Battle(run, hero, 1, farAway);
+    for (let t = 0; t < 120000 && !battle.done; t += 50) battle.step(50);
     expect(battle.done).toBe(true);
-    expect(events.some((e) => e.kind === 'asleep')).toBe(true);
-    expect(battle.enemies).toHaveLength(0);
+    expect(battle.remaining).toBe(0);
   });
 
   it('ein Boss muss besiegt werden, die Welle endet nicht von allein', () => {
     const run = new Run('ritterin', seededRng(3), { layout: empty, roster: ['kobold'] });
     run.fire = 9999;
     const battle = new Battle(run, hero, 5, farAway);
-    play(battle, WAVE_SECONDS * 1000 + 5000);
+    play(battle, SPAWN_SECONDS * 1000 + 5000);
     expect(battle.done).toBe(false);
     expect(battle.enemies.some((e) => e.type.boss)).toBe(true);
   });
@@ -95,8 +104,8 @@ describe('Wellen-Kampf', () => {
       { uid: 3, allyId: 'katapult', level: 3, copies: 9, x: 470, y: 700 },
     ];
     const battle = new Battle(run, hero, 1, { x: 360, y: 700 });
-    play(battle, WAVE_SECONDS * 1000);
+    play(battle, 60000);
     expect(battle.done).toBe(true);
-    expect(battle.time).toBeLessThan(WAVE_SECONDS * 1000);
+    expect(battle.time).toBeLessThan((SPAWN_SECONDS + 6) * 1000);
   });
 });

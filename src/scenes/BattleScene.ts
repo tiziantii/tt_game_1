@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { FAMILY_COLORS, TIER_COLORS, allyById, allyName, allyText, familyName, tierOdds } from '../game/allies';
+import { FAMILY_COLORS, ROLES, ROLE_COLORS, TIER_COLORS, allyById, allyName, allyText, familyName, roleLetter, roleName, roleRule, tierOdds, type Role } from '../game/allies';
 import { Battle, TURRET, type CombatEvent, type EnemyState } from '../game/combat';
 import { heroById, heroText, perkName, perkText, type Hero } from '../game/heroes';
 import { t } from '../game/i18n';
@@ -20,8 +20,8 @@ import {
 import { FIELD, FIRE, FOREST_EDGE, type Point } from '../game/map';
 import { BENCH_SIZE, MAX_LEVEL, Run, SKIP_CHEST_GLUT, type Loot, type Unit } from '../game/run';
 import { LEVEL_RANGE, allyStats, auraRadius, specialCooldown, type UnitLevel } from '../game/stats';
-import { TRAITS, nextTier, traitBonus, traitChipText, traitDescription, traitEffectText } from '../game/traits';
-import { NIGHT_ENEMY_HP, NIGHT_WAVES, WAVE_SECONDS, bossFor } from '../game/waves';
+import { TRAITS, nextRoleTier, nextTier, roleBonus, roleChipText, roleDescription, roleEffectText, traitBonus, traitChipText, traitDescription, traitEffectText, type TraitCounts } from '../game/traits';
+import { NIGHT_ENEMY_HP, NIGHT_WAVES, bossFor } from '../game/waves';
 import { ENEMIES, enemyName, enemyText, type EnemyId } from '../game/enemies';
 import {
   applyRunResult,
@@ -66,6 +66,8 @@ const CARD_W = 150;
 const CARD_H = 172;
 const CARD_Y = 1185;
 const cardX = (i: number) => 85 + i * 160;
+const CHIP_SLOTS = 4; // so viele Familien/Rollen passen oben nebeneinander
+const CHIP_STEP = 176;
 const LOCK_DX = CARD_W / 2 - 20; // Schloss-Knopf oben rechts auf der Karte
 const LOCK_DY = -CARD_H / 2 + 20;
 const ICE = 0x7fd4ff; // Farbe für gesperrte Karten
@@ -147,6 +149,12 @@ export class BattleScene extends Phaser.Scene {
   private enemyViews = new Map<number, EnemyView>();
 
   private drag: Drag | null = null;
+  /**
+   * Steuern in der Welle: Der Finger muss nicht auf dem Helden liegen. Man wischt irgendwo
+   * auf der Wiese, und der Held bewegt sich genau so weit in dieselbe Richtung (wie ein
+   * unsichtbarer Joystick). So verdeckt der Finger den Helden nicht und es gibt keine Verzögerung.
+   */
+  private steer: { start: Point; hero: Point; moved: boolean } | null = null;
   private ghost: Phaser.GameObjects.Container | null = null;
   private ghostRing: Phaser.GameObjects.Arc | null = null;
   private selected: number | null = null; // uid der ausgewählten Einheit (Tippen statt Ziehen)
@@ -159,14 +167,15 @@ export class BattleScene extends Phaser.Scene {
   private hudTeam!: Phaser.GameObjects.Text;
   private expFill!: RoundRect;
   private expText!: Phaser.GameObjects.Text;
-  private traitViews: { title: Phaser.GameObjects.Text; effect: Phaser.GameObjects.Text; bg: RoundRect }[] = [];
+  /** Felder oben: Familien und Rollen, die gerade auf der Wiese sind (höchstens CHIP_SLOTS). */
+  private traitViews: { title: Phaser.GameObjects.Text; effect: Phaser.GameObjects.Text; bg: RoundRect; key: Family | Role | null }[] = [];
   private backpackViews: Phaser.GameObjects.Container[] = [];
   private weaponSlot!: Phaser.GameObjects.Container;
   private hint!: Phaser.GameObjects.Text;
   private coachArrow!: Phaser.GameObjects.Text; // hüpfender Pfeil, der Neulingen den nächsten Schritt zeigt
   private familiesEmpty!: Phaser.GameObjects.Text;
   private infoPanel!: Phaser.GameObjects.Container; // Info-Karte der angetippten Einheit
-  private activeFamilies = new Set<Family>(); // Familien mit Bonus (für die kleine Feier beim Einschalten)
+  private activeFamilies = new Set<Family | Role>(); // Familien mit Bonus (für die kleine Feier beim Einschalten)
   private fireBar!: RoundRect;
   private fireBarBg!: RoundRect;
   private hurtEdge!: Phaser.GameObjects.Graphics; // roter Rand, wenn das Feuer getroffen wird
@@ -393,15 +402,16 @@ export class BattleScene extends Phaser.Scene {
       this.backpackViews.push(this.add.container(470 + i * 40, 92).setDepth(10));
     }
 
-    // Zeile 3: Familien und was sie bewirken (antippen = Erklärung)
-    TRAITS.forEach((trait, i) => {
-      const x = 12 + i * 236;
-      const chip = roundRect(this, x, 129, 228, 38, 0x232a4a, 1, 12).setBoxOrigin(0, 0.5).setStroke(2, FAMILY_COLORS[trait.family]).setDepth(10);
+    // Zeile 3: Familien und Rollen auf der Wiese und was sie bewirken (antippen = Erklärung)
+    for (let i = 0; i < CHIP_SLOTS; i++) {
+      const x = 12 + i * CHIP_STEP;
+      const chip = roundRect(this, x, 129, CHIP_STEP - 6, 38, 0x232a4a, 1, 12).setBoxOrigin(0, 0.5).setDepth(10);
       const title = text(this, x + 8, 112, '', 15, '#ffffff', true).setDepth(11);
       const effect = text(this, x + 8, 129, '', 14, '#c9d2f5').setDepth(11);
-      chip.makeInteractive().on('pointerdown', () => this.setHint(t('hud.familyHint', { family: familyName(trait.family), text: traitDescription(trait) })));
-      this.traitViews.push({ title, effect, bg: chip });
-    });
+      const view = { title, effect, bg: chip, key: null as Family | Role | null };
+      chip.makeInteractive().on('pointerdown', () => view.key && this.setHint(this.traitHint(view.key)));
+      this.traitViews.push(view);
+    }
     // Solange noch keine Familie auf der Wiese steht, nur ein kurzer Hinweis statt drei leerer Felder
     this.familiesEmpty = text(this, 20, 129, t('hud.familiesEmpty'), 16, '#8e98c8').setOrigin(0, 0.5).setDepth(10);
 
@@ -472,12 +482,12 @@ export class BattleScene extends Phaser.Scene {
     this.infoPanel.add(roundRect(this, 0, 0, 690, 168, 0x151a30, 0.94, 22).setStroke(4, FAMILY_COLORS[ally.family]));
     this.infoPanel.add(this.allyToken(unit.allyId, unit.level, false).setPosition(-290, 8).setScale(1.1));
     this.infoPanel.add(text(this, -225, -70, `${allyName(ally.id)} ${'★'.repeat(unit.level)}`, 26, '#ffffff', true));
-    this.infoPanel.add(text(this, 330, -68, familyName(ally.family), 20, '#c9d2f5', true).setOrigin(1, 0));
+    this.infoPanel.add(text(this, 330, -68, `${familyName(ally.family)} · ${roleName(ally.role)}`, 20, '#c9d2f5', true).setOrigin(1, 0));
     const line = ally.damage > 0
       ? t('info.stats', { d: stats.damage, r: stats.range, s: (1000 / stats.cooldownMs).toFixed(1) })
       : t('info.support');
     this.infoPanel.add(text(this, -225, -36, line, 19, '#ffe7a8', true));
-    this.infoPanel.add(text(this, -225, -8, allyText(ally.id), 19, '#dfe6ff').setWordWrapWidth(540).setAlign('left'));
+    this.infoPanel.add(text(this, -225, -8, `${allyText(ally.id)} ${roleRule(ally.role)}`, 18, '#dfe6ff').setWordWrapWidth(550).setAlign('left'));
     const where = this.run.isOnBoard(unit.uid) ? t('hint.tapMove') : t('hint.tapPlace');
     this.infoPanel.add(text(this, -225, 26, `${where}\n${t('info.sell', { n: this.run.sellValue(unit.uid) })}`, 16, '#8e98c8').setAlign('left').setLineSpacing(4));
   }
@@ -621,6 +631,14 @@ export class BattleScene extends Phaser.Scene {
 
   // ---------- Wo ist was? ----------
 
+  /** Hält einen Punkt auf der Wiese (für die Helden-Steuerung). */
+  private clampToField(p: Point): Point {
+    return {
+      x: Phaser.Math.Clamp(p.x, FIELD.left + 20, FIELD.right - 20),
+      y: Phaser.Math.Clamp(p.y, FIELD_TOP + 20, FIELD_BOTTOM - 20),
+    };
+  }
+
   private inField(p: Point): boolean {
     return p.y > FIELD_TOP && p.y < FIELD_BOTTOM;
   }
@@ -681,7 +699,7 @@ export class BattleScene extends Phaser.Scene {
     if (this.modal || this.time.now < this.ignoreTapsUntil) return; // ein offenes Fenster (z. B. „Neu!“-Karte) hat Vorrang
     const pt = { x: p.worldX, y: p.worldY };
     if (this.phase === 'wave') {
-      if (this.inField(pt)) this.heroTarget.set(pt.x, pt.y);
+      if (this.inField(pt)) this.steer = { start: pt, hero: { x: this.heroView.x, y: this.heroView.y }, moved: false };
       return;
     }
     if (this.phase !== 'camp') return;
@@ -725,7 +743,14 @@ export class BattleScene extends Phaser.Scene {
     if (this.modal) return; // ein offenes Fenster (z. B. „Neu!“-Karte) hat Vorrang
     const pt = { x: p.worldX, y: p.worldY };
     if (this.phase === 'wave') {
-      if (p.isDown && this.inField(pt)) this.heroTarget.set(pt.x, pt.y);
+      const s = this.steer;
+      if (!s || !p.isDown) return;
+      const dx = pt.x - s.start.x;
+      const dy = pt.y - s.start.y;
+      if (!s.moved && Math.hypot(dx, dy) < 6) return;
+      s.moved = true;
+      const target = this.clampToField({ x: s.hero.x + dx, y: s.hero.y + dy });
+      this.heroTarget.set(target.x, target.y);
       return;
     }
     const d = this.drag;
@@ -757,9 +782,17 @@ export class BattleScene extends Phaser.Scene {
   private onUp(p: Phaser.Input.Pointer): void {
     if (this.modal || this.time.now < this.ignoreTapsUntil) {
       this.drag = null;
+      this.steer = null;
       return; // ein offenes Fenster (z. B. „Neu!“-Karte) hat Vorrang
     }
     const pt = { x: p.worldX, y: p.worldY };
+    const steer = this.steer;
+    this.steer = null;
+    if (this.phase === 'wave') {
+      // Kurz tippen (ohne Wischen) = Held läuft dorthin
+      if (steer && !steer.moved && this.inField(pt)) this.heroTarget.set(pt.x, pt.y);
+      return;
+    }
     if (this.phase !== 'camp') return;
     const d = this.drag;
     this.drag = null;
@@ -1016,15 +1049,20 @@ export class BattleScene extends Phaser.Scene {
             ? t('shop.family', { family: familyName(ally.family), n: counts[ally.family], next: next.count })
             : familyName(ally.family);
         const close = !merge && next !== null && counts[ally.family] + 1 >= next.count;
-        card.add(text(this, 0, 20, sub, 16, merge ? '#ffcf6e' : close ? '#9dffb0' : '#c9d2f5', merge || close).setOrigin(0.5));
-        // Punkte für gleiche Verbündete: ●●○ = noch einer bis zum Verschmelzen
-        if (owned > 0 && !merge) card.add(text(this, 0, 39, '●'.repeat(Math.min(owned, 2)) + '○', 14, '#ffcf6e').setOrigin(0.5));
+        card.add(text(this, 0, 17, sub, 16, merge ? '#ffcf6e' : close ? '#9dffb0' : '#c9d2f5', merge || close).setOrigin(0.5));
+        // Darunter die Rolle, ebenfalls mit Fortschritt (z. B. „Kämpfer 1/2“)
+        const roleNext = nextRoleTier(ally.role, counts);
+        const roleClose = roleNext !== null && counts[ally.role] + 1 >= roleNext.count;
+        const roleSub = roleNext ? t('shop.family', { family: roleName(ally.role), n: counts[ally.role], next: roleNext.count }) : roleName(ally.role);
+        card.add(text(this, 0, 36, roleSub, 15, roleClose ? '#9dffb0' : Phaser.Display.Color.IntegerToColor(ROLE_COLORS[ally.role]).rgba, roleClose).setOrigin(0.5));
         card.add(flame(this, -46, 58, 0.55));
         card.add(text(this, -32, 58, `${ally.cost}`, 24, affordable ? '#ffcf6e' : '#a05a5a', true).setOrigin(0, 0.5));
         // Wie viele Kopien noch im Beutel sind (begrenzt, wie bei Auto-Battlern)
         // Erst wenn es knapp wird, z. B. „Nur noch 2“, damit die Karte nicht überladen ist.
         const left = this.run.remainingCopies(allyId);
         if (left <= POOL_LOW) card.add(text(this, CARD_W / 2 - 10, 60, t('shop.poolLow', { n: left }), 14, '#ffb08a', true).setOrigin(1, 0.5));
+        // Sonst Punkte für gleiche Verbündete: ●●○ = noch einer bis zum Verschmelzen
+        else if (owned > 0 && !merge) card.add(text(this, CARD_W / 2 - 12, 60, '●'.repeat(Math.min(owned, 2)) + '○', 15, '#ffcf6e').setOrigin(1, 0.5));
         // Seltenheit: 1 bis 3 Edelsteine oben links
         for (let t = 0; t < ally.tier; t++) {
           card.add(this.add.star(-CARD_W / 2 + 18 + t * 20, -CARD_H / 2 + 18, 4, 4, 9, TIER_COLORS[ally.tier]).setStrokeStyle(2, 0xffffff));
@@ -1112,6 +1150,9 @@ export class BattleScene extends Phaser.Scene {
       const body = this.add.circle(0, 0, 28 + level * 2, FAMILY_COLORS[ally.family]).setStrokeStyle(level === 3 ? 5 : 4, level === 3 ? 0xffcf6e : 0xffffff);
       parts.push(body, text(this, 0, 0, ally.letter, 28, '#ffffff', true).setOrigin(0.5));
     }
+    // Kleines Abzeichen für die Rolle (S, K, Z, H), unten rechts am Sockel
+    const badge = this.add.circle(26, 22, 11, ROLE_COLORS[ally.role]).setStrokeStyle(2, 0x1d2440);
+    parts.push(badge, text(this, 26, 22, roleLetter(ally.role), 14, '#1d2440', true).setOrigin(0.5));
     if (stars) parts.push(text(this, 0, -46, '★'.repeat(level), 20, level === 1 ? '#c9d2f5' : '#ffcf6e', true).setOrigin(0.5).setShadow(0, 1, '#000000', 3, false, true));
     return this.add.container(0, 0, parts);
   }
@@ -1257,7 +1298,7 @@ export class BattleScene extends Phaser.Scene {
       ? t('hint.bossWave', { name: enemyName(boss) })
       : firstWave
         ? t('coach.moveHero', { hero: heroText(this.hero, 'name') })
-        : t('hint.wave', { n: wave, s: WAVE_SECONDS });
+        : t('hint.wave', { n: wave, count: this.battle.total });
     if (joined.length > 0) {
       msg = `${t('hint.autoFill', { names: joined.map((u) => allyName(u.allyId)).join(', ') })}\n${msg}`;
       for (const u of joined) {
@@ -1300,14 +1341,15 @@ export class BattleScene extends Phaser.Scene {
 
   private refreshTimer(): void {
     if (!this.battle) return;
-    const left = this.battle.timeLeft;
-    this.timerBar.setBoxSize(416 * (left / WAVE_SECONDS), 24);
-    if (left <= 0 && this.battle.bossAlive) {
+    // Balken = wie viele Nachtwesen noch übrig sind (kommen noch oder sind schon da)
+    const left = this.battle.remaining;
+    this.timerBar.setBoxSize(Math.max(0, 416 * Math.min(1, left / Math.max(1, this.battle.total))), 24);
+    if (this.battle.bossAlive) {
       this.timerText.setText(t('hud.beatBoss'));
       this.timerBar.setFill(0xe0763a);
     } else {
-      this.timerText.setText(t('hud.timeLeft', { n: Math.ceil(left) }));
-      this.timerBar.setFill(left < 5 ? 0x9dffb0 : 0xffa040);
+      this.timerText.setText(t('hud.enemiesLeft', { n: left }));
+      this.timerBar.setFill(left <= 5 ? 0x9dffb0 : 0xffa040);
     }
   }
 
@@ -1317,7 +1359,10 @@ export class BattleScene extends Phaser.Scene {
     const dist = Math.hypot(dx, dy);
     const speed = this.hero.moveSpeed * (1 + this.run.mods.heroSpeed);
     if (dist > 2) {
-      const f = Math.min(1, (speed * delta) / 1000 / dist);
+      // Beim Wischen folgt der Held sofort (weich, aber ohne Verzögerung).
+      // Beim Tippen läuft er mit seiner normalen Geschwindigkeit hin.
+      const follow = this.steer?.moved ? dist * (1 - Math.exp(-delta / 45)) : 0;
+      const f = Math.min(1, Math.max(follow, (speed * delta) / 1000) / dist);
       this.heroView.x += dx * f;
       this.heroView.y += dy * f;
       // Beim Laufen kippt die Figur hin und her und schaut in Laufrichtung.
@@ -1358,15 +1403,29 @@ export class BattleScene extends Phaser.Scene {
           }
           break;
         }
+        case 'pulse': {
+          // Igel und Glocke: ein Ring um die Einheit herum
+          const ring = this.add.circle(ev.at.x, ev.at.y, 16, ev.stun ? 0xfff0a0 : 0xd9a37a, 0.18).setStrokeStyle(4, ev.stun ? 0xffe066 : 0xffffff, 0.9).setDepth(7);
+          this.tweens.add({ targets: ring, radius: ev.radius, alpha: 0, duration: ev.stun ? 420 : 260, onComplete: () => ring.destroy() });
+          const v = this.allyViews.get(ev.uid);
+          if (v) this.tweens.add({ targets: v.body, scale: 1.15, duration: 90, yoyo: true });
+          break;
+        }
+        case 'rally':
+          // Der Held feuert seine Rolle an: kurzer Sprung und Text über jeder Einheit
+          for (const uid of ev.uids) {
+            const v = this.allyViews.get(uid);
+            if (!v) continue;
+            this.tweens.add({ targets: v.body, y: v.body.y - 14, duration: 140, yoyo: true, repeat: 1, ease: 'Sine.out' });
+            this.floatText(v.view.x, v.view.y - 60, t('fight.rally'), '#9dffb0');
+          }
+          break;
         case 'popped':
           if (ev.enemy.type.boss) this.floatText(ev.enemy.x, ev.enemy.y - 20, t('fight.bossAsleep', { name: enemyName(ev.enemy.type.id), n: ev.glut }), '#ffcf6e');
           else if (ev.glut > 0) this.floatText(ev.enemy.x, ev.enemy.y - 20, `+${ev.glut}`, '#ffcf6e');
           this.sparks(ev.enemy.x, ev.enemy.y, ev.enemy.type.boss ? 16 : 6);
           this.removeEnemyView(ev.enemy.id);
           this.refreshHud();
-          break;
-        case 'asleep':
-          this.sleepAway(ev.enemy);
           break;
         case 'chest':
           this.chestDrop(ev.at, ev.chest);
@@ -1423,16 +1482,6 @@ export class BattleScene extends Phaser.Scene {
     this.time.delayedCall(60, () => {
       if (img.active) img.clearTint().setTintMode(Phaser.TintModes.MULTIPLY);
     });
-  }
-
-  /** Am Ende der Welle schlafen übrige Gegner ein und verschwinden im Nebel. */
-  private sleepAway(e: EnemyState): void {
-    const v = this.enemyViews.get(e.id);
-    if (!v) return;
-    this.enemyViews.delete(e.id);
-    v.zzz.setVisible(true);
-    this.tweens.killTweensOf(v.body);
-    this.tweens.add({ targets: v.view, alpha: 0, y: v.view.y - 20, duration: 900, delay: Phaser.Math.Between(0, 300), onComplete: () => v.view.destroy() });
   }
 
   private chestDrop(at: Point, kind: ChestKind): void {
@@ -1626,22 +1675,25 @@ export class BattleScene extends Phaser.Scene {
     this.hudTeam.setText(t('hud.team', { n: run.board.length, max: run.teamSize })).setColor(room && this.phase === 'camp' ? '#ffcf6e' : '#ffffff');
 
     const counts = run.familyCounts();
-    let shownChips = 0;
-    TRAITS.forEach((trait, i) => {
-      const v = this.traitViews[i];
-      const shown = counts[trait.family] > 0;
-      [v.bg, v.title, v.effect].forEach((o) => o.setVisible(shown));
-      if (!shown) return;
-      const x = 12 + shownChips++ * 236;
-      v.bg.setX(x);
-      v.title.setX(x + 8);
-      v.effect.setX(x + 8);
-      const active = traitBonus(trait, counts) > 0;
-      v.title.setText(`${active ? '★ ' : ''}${familyName(trait.family)} ${counts[trait.family]}`).setColor(active ? '#ffcf6e' : '#ffffff');
-      v.effect.setText(traitChipText(trait, counts)).setColor(active ? '#ffe7a8' : '#8e98c8');
-      v.bg.setFill(active ? 0x4a4020 : 0x232a4a);
+    const board = run.board.map((u) => allyById(u.allyId));
+    // Was gerade auf der Wiese ist: aktive Boni zuerst, dann die mit den meisten Verbündeten
+    const entries = [
+      ...TRAITS.filter((tr) => board.some((a) => a.family === tr.family)).map((tr) => ({ key: tr.family as Family | Role, active: traitBonus(tr, counts) > 0, n: counts[tr.family] })),
+      ...ROLES.filter((r) => board.some((a) => a.role === r) || this.hero.leads === r).map((r) => ({ key: r as Family | Role, active: roleBonus(r, counts) > 0, n: counts[r] })),
+    ].sort((a, b) => Number(b.active) - Number(a.active) || b.n - a.n);
+    this.traitViews.forEach((v, i) => {
+      const e = entries[i];
+      v.key = e?.key ?? null;
+      [v.bg, v.title, v.effect].forEach((o) => o.setVisible(!!e));
+      if (!e) return;
+      const fam = TRAITS.find((tr) => tr.family === e.key);
+      const name = fam ? familyName(fam.family) : roleName(e.key as Role);
+      const chip = fam ? traitChipText(fam, counts) : roleChipText(e.key as Role, counts);
+      v.title.setText(`${e.active ? '★ ' : ''}${name} ${e.n}`).setColor(e.active ? '#ffcf6e' : '#ffffff');
+      v.effect.setText(chip).setColor(e.active ? '#ffe7a8' : '#8e98c8');
+      v.bg.setFill(e.active ? 0x4a4020 : 0x232a4a).setStroke(2, fam ? FAMILY_COLORS[fam.family] : ROLE_COLORS[e.key as Role]);
     });
-    this.familiesEmpty.setVisible(shownChips === 0);
+    this.familiesEmpty.setVisible(entries.length === 0);
     this.celebrateFamilies(counts);
     this.refreshFireBar();
 
@@ -1671,22 +1723,34 @@ export class BattleScene extends Phaser.Scene {
   }
 
   /** Kleine Feier, wenn ein Familien-Bonus angeht (beim allerersten Mal mit „Neu!“-Karte). */
-  private celebrateFamilies(counts: ReturnType<Run['familyCounts']>): void {
-    for (const trait of TRAITS) {
-      const on = traitBonus(trait, counts) > 0;
-      const was = this.activeFamilies.has(trait.family);
-      if (on && !was && this.phase === 'camp') {
-        const toast = text(this, 360, 470, t('hint.familyOn', { family: familyName(trait.family), text: traitEffectText(trait, counts) }), 36, '#ffcf6e', true)
-          .setOrigin(0.5).setDepth(35).setShadow(0, 3, '#000000', 6, false, true);
+  private celebrateFamilies(counts: TraitCounts): void {
+    const all = [
+      ...TRAITS.map((tr) => ({ key: tr.family as Family | Role, on: traitBonus(tr, counts) > 0, label: familyName(tr.family), text: () => traitEffectText(tr, counts), card: 'family' })),
+      ...ROLES.map((r) => ({ key: r as Family | Role, on: roleBonus(r, counts) > 0, label: roleName(r), text: () => roleEffectText(r, counts), card: 'roles' })),
+    ];
+    for (const e of all) {
+      const was = this.activeFamilies.has(e.key);
+      if (e.on && !was && this.phase === 'camp') {
+        const toast = text(this, 360, 470, t('hint.familyOn', { family: e.label, text: e.text() }), 34, '#ffcf6e', true)
+          .setOrigin(0.5).setDepth(35).setShadow(0, 3, '#000000', 6, false, true).setWordWrapWidth(660).setAlign('center');
         this.tweens.add({ targets: toast, scale: { from: 0.4, to: 1 }, duration: 350, ease: 'Back.out' });
         this.tweens.add({ targets: toast, alpha: 0, y: 420, delay: 1500, duration: 500, onComplete: () => toast.destroy() });
         this.sparks(360, 470, 12);
-        const cards = this.newRuleCard('family');
+        const cards = this.newRuleCard(e.card);
         if (cards.length > 0) this.time.delayedCall(900, () => !this.modal && this.phase === 'camp' && this.showNewCards(cards));
       }
-      if (on) this.activeFamilies.add(trait.family);
-      else this.activeFamilies.delete(trait.family);
+      if (e.on) this.activeFamilies.add(e.key);
+      else this.activeFamilies.delete(e.key);
     }
+  }
+
+  /** Erklärung zu einem Feld oben (Familie oder Rolle). */
+  private traitHint(key: Family | Role): string {
+    const fam = TRAITS.find((tr) => tr.family === key);
+    if (fam) return t('hud.familyHint', { family: familyName(fam.family), text: traitDescription(fam) });
+    const role = key as Role;
+    const rule = this.hero.leads === role ? `${roleRule(role)} ${t('hud.heroCounts', { hero: heroText(this.hero, 'name') })}.` : roleRule(role);
+    return t('hud.roleHint', { name: roleName(role), text: roleDescription(role), rule });
   }
 
   private setHint(value: string): void {

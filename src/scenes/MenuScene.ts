@@ -23,7 +23,7 @@ import {
   type MetaState,
 } from '../game/meta';
 import { allySprite, heroSprite, pixelSprite, preloadSprites } from './sprites';
-import { ALLIES, ALLY_UNLOCK_PRICE, FAMILY_COLORS, allyName, allyText, familyName } from '../game/allies';
+import { ALLIES, ALLY_UNLOCK_PRICE, FAMILY_COLORS, allyName, allyText, familyName, roleName } from '../game/allies';
 import { RARITY_COLORS, rarityName } from '../game/items';
 import { weaponLines, weaponName, weaponType } from '../game/weapons';
 
@@ -197,12 +197,13 @@ export class MenuScene extends Phaser.Scene {
       special: heroText(hero, 'special'),
       specialText: heroText(hero, 'specialText'),
       weapon: t(`weapon.${hero.attack.weapon}`),
+      lead: t('menu.heroLead', { role: roleName(hero.leads), special: heroText(hero, 'special') }),
     });
     const m = this.openModal(`${heroText(hero, 'name')} · ${t('menu.level', { n: level })}`, info);
-    m.add(text(this, 360, 330, t('menu.perLevel', { p: pct(HERO_DAMAGE_PER_LEVEL), now: pct(HERO_DAMAGE_PER_LEVEL * (level - 1)) }), 19, '#9dffb0').setOrigin(0.5, 0).setWordWrapWidth(640));
+    m.add(text(this, 360, 375, t('menu.perLevel', { p: pct(HERO_DAMAGE_PER_LEVEL), now: pct(HERO_DAMAGE_PER_LEVEL * (level - 1)) }), 19, '#9dffb0').setOrigin(0.5, 0).setWordWrapWidth(640));
     hero.perks.forEach((perk, i) => {
       const learned = perk.level <= level;
-      const y = 470 + i * 120;
+      const y = 500 + i * 118;
       m.add(roundRect(this, 360, y, 640, 106, learned ? 0x3a4a2a : 0x232a4a, 1, 22).setStroke(4, learned ? 0x9dffb0 : 0x3a4470));
       m.add(text(this, 64, y - 38, t('menu.level', { n: perk.level }), 19, learned ? '#9dffb0' : '#6d78a8', true));
       m.add(text(this, 200, y - 40, perkName(hero, perk), 24, learned ? '#ffffff' : '#8e98c8', true));
@@ -243,24 +244,25 @@ export class MenuScene extends Phaser.Scene {
   /** Verbündete: alle 12 auf einen Blick, gesperrte kann man mit Mondsteinen freischalten. */
   private showAllies(): void {
     const m = this.openModal(t('menu.allies'), t('menu.alliesInfo', { n: this.meta.mondsteine }));
+    // 3 Spalten, damit alle Verbündeten auf einen Bildschirm passen
     ALLIES.forEach((ally, i) => {
-      const x = i % 2 === 0 ? 195 : 525;
-      const y = 300 + Math.floor(i / 2) * 128;
+      const x = 125 + (i % 3) * 235;
+      const y = 316 + Math.floor(i / 3) * 140;
       const unlocked = isAllyUnlocked(this.meta, ally.id);
-      m.add(roundRect(this, x, y, 316, 116, unlocked ? 0x2c3560 : 0x22284a, 1, 20).setStroke(4, unlocked ? FAMILY_COLORS[ally.family] : 0x3a4470));
-      const img = pixelSprite(this, allySprite(ally.id), x - 116, y - 4, 4, 32);
+      m.add(roundRect(this, x, y, 222, 134, unlocked ? 0x2c3560 : 0x22284a, 1, 18).setStroke(4, unlocked ? FAMILY_COLORS[ally.family] : 0x3a4470));
+      const img = pixelSprite(this, allySprite(ally.id), x - 76, y - 30, 3, 24);
       if (img) {
         m.add(img);
         if (!unlocked) img.setTint(0x555a70);
       }
-      m.add(text(this, x - 70, y - 44, allyName(ally.id), 20, unlocked ? '#ffffff' : '#8e98c8', true));
-      m.add(text(this, x - 70, y - 18, familyName(ally.family), 15, '#c9d2f5'));
+      m.add(text(this, x - 44, y - 58, allyName(ally.id), 17, unlocked ? '#ffffff' : '#8e98c8', true).setWordWrapWidth(150));
+      m.add(text(this, x - 44, y - 22, `${familyName(ally.family)} · ${roleName(ally.role)}`, 13, '#c9d2f5'));
       if (unlocked) {
-        m.add(text(this, x - 70, y + 4, allyText(ally.id), 14, '#dfe6ff').setWordWrapWidth(220).setAlign('left'));
+        m.add(text(this, x - 102, y + 2, allyText(ally.id), 13, '#dfe6ff').setWordWrapWidth(206).setAlign('left'));
         return;
       }
       const price = ALLY_UNLOCK_PRICE[ally.id] ?? 0;
-      const btn = button(this, x + 40, y + 28, 200, 46, `${price} ◆`, 0x2f9e5a, () => {
+      const btn = button(this, x, y + 32, 180, 46, `${price} ◆`, 0x2f9e5a, () => {
         if (unlockAlly(this.meta, ally.id)) {
           saveMeta(browserStore(), this.meta);
           this.scene.restart({ open: 'allies' });

@@ -94,6 +94,13 @@ function shopPhase(run: Run, strategy: Strategy, rng: () => number): void {
     run.takeLoot(pick, 0);
   }
   const owned = (id: string) => run.allUnits().filter((u) => u.allyId === id).length;
+  // Clever kauft am liebsten Paare zum Verschmelzen, sonst was zu Familie und Rolle der eigenen Einheiten passt
+  const score = (id: string) => {
+    const ally = allyById(id);
+    const team = run.allUnits().map((u) => allyById(u.allyId));
+    const fits = team.filter((a) => a.family === ally.family).length + team.filter((a) => a.role === ally.role).length;
+    return owned(id) * 10 + fits;
+  };
   for (let guard = 0; guard < 30; guard++) {
     const options = run.shop
       .map((id, i) => ({ id, i }))
@@ -103,7 +110,7 @@ function shopPhase(run: Run, strategy: Strategy, rng: () => number): void {
       break;
     }
     const pick = strategy === 'clever'
-      ? options.sort((a, b) => owned(b.id) - owned(a.id))[0]
+      ? options.sort((a, b) => score(b.id) - score(a.id))[0]
       : options[Math.floor(rng() * options.length)];
     const result = run.buy(pick.i);
     if (!result.ok && result.reason === 'bank-voll') {
@@ -160,7 +167,8 @@ export function simulateRun(heroId: string, seed: number, strategy: Strategy, ba
     shopPhase(run, strategy, rng);
     const pos = strategy === 'clever' ? heroSpot(run, auraRadius(hero, run.mods)) : { x: FIRE.x, y: FIRE.y - 140 };
     const battle = new Battle(run, hero, run.wave + 1, pos);
-    while (!battle.done && run.fire > 0) {
+    // Sicherheitsgrenze: höchstens 5 Minuten Spielzeit pro Welle
+    while (!battle.done && run.fire > 0 && battle.time < 300000) {
       battle.step(50);
       if (strategy === 'clever' && battle.specialReady && battle.enemiesNear(battle.heroPos, hero.special.effect.radius).length >= 3) battle.useSpecial();
     }

@@ -17,7 +17,7 @@ export interface EnemyType {
   size: number;
   color: number;
   boss?: boolean;
-  flying?: boolean; // fliegt über Hindernisse und Verbündete hinweg
+  flying?: boolean; // fliegt über Hindernisse und Verbündete hinweg, Kämpfer erreichen ihn nicht
   splitInto?: string; // zerfällt beim Platzen in 3 kleine Gegner dieser Art
 }
 
@@ -25,7 +25,7 @@ const ENEMY_LIST = {
   kobold: { id: 'kobold', hp: 30, speed: 55, armor: 0, reward: 0, fireDamage: 1, size: 20, color: 0x6a4fa3 },
   flitzer: { id: 'flitzer', hp: 16, speed: 100, armor: 0, reward: 0, fireDamage: 1, size: 15, color: 0x3fa3c4 },
   brummer: { id: 'brummer', hp: 110, speed: 36, armor: 0, reward: 1, fireDamage: 2, size: 28, color: 0x4b3a6e },
-  nebel: { id: 'nebel', hp: 40, speed: 70, armor: 0, reward: 0, fireDamage: 1, size: 19, color: 0x9fb4d8 },
+  nebel: { id: 'nebel', hp: 40, speed: 70, armor: 0, reward: 0, fireDamage: 1, size: 19, color: 0x9fb4d8, flying: true },
   kaefer: { id: 'kaefer', hp: 55, speed: 44, armor: 4, reward: 1, fireDamage: 1, size: 22, color: 0x3d6b5a },
   // Bosse (Welle 5, 10, 15, 20). Besiegte Bosse schlafen einfach ein.
   kroete: { id: 'kroete', hp: 650, speed: 32, armor: 0, reward: 5, fireDamage: 3, size: 42, color: 0x7d8a8f, boss: true },

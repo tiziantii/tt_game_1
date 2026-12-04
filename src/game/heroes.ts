@@ -1,10 +1,15 @@
 import { t } from './i18n';
+import type { Role } from './allies';
 import type { Modifiers } from './items';
 
 // Alle Helden. Ein neuer Held = ein neuer Eintrag in dieser Liste
 // (plus Texte in src/game/lang/ unter hero.<id>.… und perk.<id>.…).
 // Jeder Held hat eine Aura (wirkt dauerhaft auf Verbündete in seiner Nähe)
 // und eine Spezialfähigkeit (Knopf, danach kurze Abklingzeit).
+// Zusammenspiel mit den Verbündeten: Jeder Held führt eine Rolle an (`leads`):
+//  - Er zählt für den Rollen-Bonus als 1 Verbündeter mit.
+//  - Seine Spezialfähigkeit feuert Verbündete dieser Rolle in seiner Aura an:
+//    RALLY_SECONDS lang greifen sie doppelt so schnell an.
 // Dazu kommen „Talente“: Mit jeder Heldenstufe (rundenübergreifend, siehe meta.ts)
 // wird der Held stärker, und auf bestimmten Stufen lernt er etwas Neues.
 // Am Anfang hat man nur den ersten Helden (price 0). Die anderen schaltet man
@@ -33,8 +38,15 @@ export interface HeroSkin {
   price: number; // in Mondsteinen, nie Echtgeld
 }
 
+/** So lange feuert die Spezialfähigkeit die passenden Verbündeten an. */
+export const RALLY_SECONDS = 4;
+/** So viel schneller greifen angefeuerte Verbündete an (1 = doppelt so schnell). */
+export const RALLY_SPEED = 1;
+
 export interface Hero {
   id: string;
+  /** Diese Rolle führt der Held an (zählt mit und wird von der Spezialfähigkeit angefeuert). */
+  leads: Role;
   color: number;
   price: number; // Mondsteine zum Freischalten (0 = von Anfang an da)
   moveSpeed: number; // Pixel pro Sekunde
@@ -49,9 +61,10 @@ export interface Hero {
 export const HEROES: readonly Hero[] = [
   {
     id: 'waldlaeuferin',
+    leads: 'schuetzen',
     color: 0x6fbf4a,
     price: 0,
-    moveSpeed: 440,
+    moveSpeed: 540,
     attack: { range: 210, damage: 10, cooldownMs: 600, weapon: 'bogen' },
     aura: { radius: 180, effect: { kind: 'damage', bonus: 0.3 } },
     special: { cooldownMs: 9000, effect: { kind: 'volley', radius: 180, damage: 45 } },
@@ -66,9 +79,10 @@ export const HEROES: readonly Hero[] = [
   },
   {
     id: 'ritterin',
+    leads: 'kaempfer',
     color: 0xe0b341,
     price: 25,
-    moveSpeed: 420,
+    moveSpeed: 520,
     attack: { range: 110, damage: 9, cooldownMs: 700, weapon: 'schwert' },
     aura: { radius: 170, effect: { kind: 'damage', bonus: 0.5 } },
     special: { cooldownMs: 8000, effect: { kind: 'shockwave', radius: 160, damage: 40, pushBack: 90 } },
@@ -83,9 +97,10 @@ export const HEROES: readonly Hero[] = [
   },
   {
     id: 'barde',
+    leads: 'zauber',
     color: 0x5fc9a8,
     price: 35,
-    moveSpeed: 460,
+    moveSpeed: 560,
     attack: { range: 150, damage: 5, cooldownMs: 600, weapon: 'zauberstab' },
     aura: { radius: 180, effect: { kind: 'speed', bonus: 0.4 } },
     special: { cooldownMs: 10000, effect: { kind: 'sleep', radius: 220, seconds: 2.5 } },

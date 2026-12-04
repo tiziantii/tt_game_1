@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { ALLIES } from '../allies';
+import { ALLIES, ROLES } from '../allies';
 import { ENEMIES } from '../enemies';
 import { HEROES } from '../heroes';
 import { DEFAULT_LANG, LANGUAGES, setLang, t } from '../i18n';
@@ -22,6 +22,7 @@ function dataKeys(): string[] {
     ...ITEMS.flatMap((i) => [`item.${i.id}.name`, `item.${i.id}.text`]),
     ...RARITIES.map((r) => `rarity.${r}`),
     ...TRAITS.flatMap((tr) => [`family.${tr.family}`, `trait.${tr.family}.text`, `trait.${tr.family}.short`]),
+    ...ROLES.flatMap((r) => [`role.${r}`, `role.${r}.rule`, `roletrait.${r}.text`, `roletrait.${r}.short`]),
     ...UPGRADES.flatMap((u) => [`upgrade.${u.id}.name`, `upgrade.${u.id}.text`]),
     ...WEAPON_TYPES.flatMap((w) => [`weapon.${w.id}`, `weapon.kind.${w.kind}`]),
   ];
